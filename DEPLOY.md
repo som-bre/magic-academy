@@ -31,12 +31,15 @@ git push -u origin main
 
 1. render.com에 GitHub 계정으로 로그인.
 2. New → Blueprint → `lumengard` 저장소 선택. `render.yaml`대로 서버가 만들어진다
-   (Docker, 싱가포르, Starter 플랜 + 1GB 디스크 `/data`, 월 약 7달러).
+   (Docker, 싱가포르, 무료 플랜).
 3. 배포가 끝나면 주소가 생긴다. 예: `https://lumengard-xxxx.onrender.com`
    이 주소만으로도 게임 전체가 돌아간다 (서버가 화면도 같이 보낸다).
 
-무료 플랜은 디스크를 붙일 수 없어서, 서버가 잠들거나 다시 배포될 때 저장이 날아간다.
-테스트만 할 거면 render.yaml의 `plan: starter`를 `plan: free`로 바꾸고 `disk:` 부분을 지운다.
+무료 플랜이라 알아둘 것:
+- 한동안 아무도 안 들어오면 서버가 잠든다. 다음 사람이 들어올 때 깨어나느라 1분쯤 걸린다.
+- 디스크가 없어서 서버가 잠들거나 다시 배포될 때마다 저장(레벨, 가방, 방)이 초기화된다.
+- 저장을 남기려면 render.yaml의 `plan: free`를 `plan: starter`로 바꾸고 `disk:` 주석을 푼다
+  (월 약 7달러). 대시보드에서 플랜을 바꾸고 디스크를 붙여도 된다.
 
 ## 3. 화면이 Render 서버를 보게 하기
 
