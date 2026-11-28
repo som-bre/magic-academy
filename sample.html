@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>루멘가드 마법학원 · 도트 샘플</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/galmuri@latest/dist/galmuri.css">
+<style>
+  :root { --bg:#141a2c; --panel:#1d2440; --gold:#d9b25a; --ink:#f3e8cc; --muted:#9aa0c0; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font-family:'Galmuri11','Galmuri9',monospace; }
+  canvas { image-rendering: pixelated; display:block; }
+  header { padding:28px 24px 8px; text-align:center; }
+  h1 { font-size:22px; margin:0 0 6px; color:var(--gold); letter-spacing:1px; }
+  header p { margin:0; color:var(--muted); font-size:12px; }
+  main { max-width:1000px; margin:0 auto; padding:16px; display:grid; gap:22px; }
+  section { background:var(--panel); border:3px solid var(--gold); box-shadow:0 0 0 3px #0b0f1c, 6px 6px 0 #0b0f1c; padding:18px; }
+  h2 { font-size:15px; margin:0 0 14px; color:var(--gold); }
+  h2 small { color:var(--muted); font-size:11px; margin-left:8px; }
+  .row { display:flex; flex-wrap:wrap; gap:14px; justify-content:center; }
+  .card { background:#fbf1dc; border:3px solid #5a3a28; padding:10px 10px 8px; text-align:center; color:#3a2418; }
+  .card .dept { font-size:11px; color:#fff; padding:2px 6px; display:inline-block; margin-top:6px; }
+  .card .nm { font-size:13px; margin-top:4px; }
+  .room-wrap { position:relative; margin:0 auto; border:6px solid #5a3a28; box-shadow:0 0 0 3px #2a1a14; width:max-content; }
+  .tag { position:absolute; transform:translateX(-50%); font-size:10px; background:#1b1f38e6; border:1px solid #6d6fa8; color:#fff; padding:1px 6px; border-radius:8px; white-space:nowrap; }
+  .tag b { font-weight:normal; color:var(--gold); }
+  .cat { display:grid; grid-template-columns:repeat(auto-fill,minmax(130px,1fr)); gap:10px; }
+  .cat div { background:#151b33; border:2px solid #384070; display:flex; flex-direction:column; align-items:center; justify-content:flex-end; padding:10px 4px 6px; font-size:11px; color:var(--muted); min-height:120px; gap:6px; }
+  .icons div { min-height:80px; }
+  .mix div { background:#151b33; border:2px solid #384070; padding:6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>✦ 루멘가드 마법학원 ✦</h1>
+  <p>도트 샘플 v0.1 · 모든 픽셀은 코드로 직접 찍었어요 (학교 이름, 학부, 캐릭터는 전부 가칭)</p>
+</header>
+<main>
+  <section>
+    <h2>학부 <small>연금술 · 마법 · 마공학</small></h2>
+    <div class="row" id="depts"></div>
+    <h2 style="margin-top:22px">학생 <small>레퍼런스 도트 템플릿 · 28×33px · 정면 · 귀: 인간/엘프</small></h2>
+    <div class="row" id="students"></div>
+  </section>
+  <section>
+    <h2>머리 스타일 <small>여자 8종 · 남자 5종</small></h2>
+    <div class="row mix" id="styles"></div>
+  </section>
+  <section>
+    <h2>커스터마이징 조합 <small>머리 13종 × 머리색 9 × 눈동자 6 × 피부 4 × 귀 2 × 학부 3</small></h2>
+    <div class="row mix" id="mix"></div>
+  </section>
+  <section>
+    <h2>기숙사 방 <small>256×184px · 방 꾸미기 화면 예시</small></h2>
+    <div class="room-wrap" id="room"></div>
+  </section>
+  <section>
+    <h2>가구 카탈로그</h2>
+    <div class="cat" id="cat"></div>
+  </section>
+  <section>
+    <h2>채집물 · 사냥 몬스터</h2>
+    <div class="cat icons" id="icons"></div>
+  </section>
+</main>
+<script type="module">
+import { student, DEPT, HAIR, EYE, SKIN, STYLES } from './art/characters.js';
+import * as F from './art/furniture.js';
+import { buildRoom, CAST } from './art/room.js';
+import { rng } from './art/engine.js';
+
+const $ = id => document.getElementById(id);
+
+Object.values(DEPT).forEach(d => {
+  const el = document.createElement('div'); el.className = 'card';
+  el.append(F.banner(d.color, d.emblem).canvas(5));
+  el.insertAdjacentHTML('beforeend', `<div class="nm">${d.name}</div><div style="font-size:10px;color:#8a6a50">${d.en}</div>`);
+  $('depts').append(el);
+});
+
+CAST.forEach(c => {
+  const d = DEPT[c.dept];
+  const el = document.createElement('div'); el.className = 'card';
+  el.append(student({ ...c.o, dept: c.dept }).canvas(7));
+  el.insertAdjacentHTML('beforeend', `<div class="dept" style="background:${d.color}">${d.name}</div><div class="nm">${c.name}</div>`);
+  $('students').append(el);
+});
+
+const r = rng(9), pick = o => { const v = Object.values(o); return v[Math.floor(r() * v.length)]; };
+const stylePal = [HAIR.indigo, HAIR.brown, HAIR.pink, HAIR.blonde, HAIR.silver, HAIR.red, HAIR.mint, HAIR.violet, HAIR.black, HAIR.brown, HAIR.blonde, HAIR.silver, HAIR.red];
+Object.entries(STYLES).forEach(([k, v], i) => {
+  const el = document.createElement('div'); el.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:4px;font-size:11px;color:var(--muted)';
+  el.append(student({ style: k, hair: stylePal[i], eye: Object.values(EYE)[i % 6], dept: Object.keys(DEPT)[i % 3] }).canvas(4));
+  el.append(v.name + (v.male ? ' ♂' : ''));
+  $('styles').append(el);
+});
+const earsList = ['human', 'elf', 'human'];
+for (let i = 0; i < 16; i++) {
+  const el = document.createElement('div');
+  el.append(student({
+    hair: pick(HAIR), eye: pick(EYE), skin: Object.keys(SKIN)[Math.floor(r() * 4)],
+    dept: Object.keys(DEPT)[i % 3], ears: earsList[i % 3], style: Object.keys(STYLES)[i % Object.keys(STYLES).length],
+  }).canvas(4));
+  $('mix').append(el);
+}
+
+const S = 3;
+const { pix, cast } = buildRoom();
+const cv = pix.canvas(S);
+const ctx = cv.getContext('2d');
+// 촛불, 창문 빛
+const glow = (x, y, rad, col) => {
+  const g = ctx.createRadialGradient(x * S, y * S, 0, x * S, y * S, rad * S);
+  g.addColorStop(0, col); g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, cv.width, cv.height);
+};
+ctx.globalCompositeOperation = 'lighter';
+[[171, 11], [181, 7], [191, 13], [193, 33]].forEach(([x, y]) => glow(x, y, 26, 'rgba(255,190,90,0.16)'));
+glow(127, 60, 70, 'rgba(120,140,255,0.08)');
+glow(44, 124, 28, 'rgba(110,240,130,0.12)');
+ctx.globalCompositeOperation = 'source-over';
+const v = ctx.createRadialGradient(cv.width / 2, cv.height / 2, cv.width * 0.3, cv.width / 2, cv.height / 2, cv.width * 0.75);
+v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(10,5,30,0.45)');
+ctx.fillStyle = v; ctx.fillRect(0, 0, cv.width, cv.height);
+$('room').append(cv);
+cast.forEach(t => {
+  const tag = document.createElement('div'); tag.className = 'tag';
+  tag.innerHTML = `${t.who.name}`;
+  tag.style.left = (t.x + 18) * S + 'px'; tag.style.top = (t.y + 2) * S + 'px';
+  $('room').append(tag);
+});
+
+const catItems = [
+  ['침대', F.bed()], ['책장', F.bookshelf()], ['책상', F.desk()], ['의자', F.chair()], ['가마솥', F.cauldron()],
+  ['아치 창문', F.windowArch()], ['물약 선반', F.potionShelf()], ['보물 상자', F.chest()], ['수정구', F.crystalBall()],
+  ['화분', F.plant()], ['둥둥 촛불', F.floatingCandle()], ['러그', F.rug('#2c4a7a', '#5a8ad0')],
+];
+catItems.forEach(([n, p]) => {
+  const el = document.createElement('div');
+  el.append(p.canvas(p.w > 50 ? 2 : 3)); el.append(n); $('cat').append(el);
+});
+[['약초', 'herb'], ['마나 수정', 'crystal'], ['호수 송어', 'fish'], ['불꽃버섯', 'mushroom'], ['그리핀 깃털', 'feather'], ['별가루', 'stardust']]
+  .forEach(([n, k]) => { const el = document.createElement('div'); el.append(F.icon(k).canvas(4)); el.append(n); $('icons').append(el); });
+[['젤리 슬라임', F.slime()], ['불꽃 슬라임', F.slime('#f0866a')], ['보라 버섯돌이', F.shroomling()]]
+  .forEach(([n, p]) => { const el = document.createElement('div'); el.append(p.canvas(4)); el.append(n); $('icons').append(el); });
+</script>
+</body>
+</html>

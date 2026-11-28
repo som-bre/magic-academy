@@ -1,0 +1,512 @@
+// 루멘가드 멀티플레이 서버: 정적 파일 + WebSocket (/ws)
+// 맵(공용실·숲·개인 방)별로 플레이어를 나누고, 채집·몬스터·전투·아이템·가구 배치를 서버가 판정한다.
+// 진행 상황은 브라우저가 가진 비밀 키(token)로 data/saves.json 에 저장된다.
+import http from 'node:http';
+import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { extname, join, normalize, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+import { STYLES, HAIR, EYE, SKIN, DEPT } from './art/characters.js';
+import {
+  MAPS, ITEMS, NODE_KINDS, MONSTERS, GATHER_MS, GATHER_RANGE, ATTACK_RANGE, ATTACK_COOLDOWN, blockedOn, expToNext,
+  FURNITURE, STARTER_ROOM, STARTER_FURN, canPlace, mapDef, SHOP, SHOP_RANGE, NPCS,
+  QUESTS_MAIN, QUESTS_DAILY, DAILY_COUNT, NPC_RANGE,
+} from './art/maps.js';
+
+const ROOT = fileURLToPath(new URL('.', import.meta.url));
+const PORT = Number(process.env.PORT) || 4300;
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css',
+  '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml',
+};
+const PUBLIC = new Set(['index.html', 'sample.html', 'game.js', 'config.js']);
+
+const server = http.createServer(async (req, res) => {
+  let path;
+  try { path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname).replace(/^\/+/, ''); }
+  catch { res.writeHead(400); res.end('bad request'); return; }
+  if (path === 'healthz') { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return; }
+  if (path === '') path = 'index.html';
+  const allowed = PUBLIC.has(path) || (path.startsWith('art/') && path.endsWith('.js'));
+  const file = normalize(join(ROOT, path));
+  if (!allowed || !file.startsWith(ROOT.endsWith(sep) ? ROOT : ROOT + sep)) { res.writeHead(404); res.end('not found'); return; }
+  try {
+    const data = await readFile(file);
+    res.writeHead(200, { 'Content-Type': MIME[extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    res.end(data);
+  } catch {
+    res.writeHead(404); res.end('not found');
+  }
+});
+
+// ── 저장 ──
+const DATA_DIR = process.env.DATA_DIR || join(ROOT, 'data');
+const SAVE_FILE = join(DATA_DIR, 'saves.json');
+let saves = {};
+try { saves = JSON.parse(await readFile(SAVE_FILE, 'utf8')); } catch { saves = {}; }
+const byRid = new Map(Object.values(saves).map(s => [s.rid, s]));
+let dirty = false, writing = false;
+async function flush() {
+  if (!dirty || writing) return;
+  dirty = false; writing = true;
+  try {
+    await mkdir(DATA_DIR, { recursive: true });
+    await writeFile(SAVE_FILE + '.tmp', JSON.stringify(saves));
+    await rename(SAVE_FILE + '.tmp', SAVE_FILE);
+  } catch (e) { console.error('save failed', e); dirty = true; }
+  writing = false;
+}
+setInterval(flush, 3000);
+const markDirty = () => { dirty = true; };
+
+function newSave(token) {
+  const s = {
+    rid: randomBytes(5).toString('hex'), profile: null, level: 1, exp: 0, gold: 20, inv: {},
+    furn: { ...STARTER_FURN }, room: { seq: STARTER_ROOM.length, items: STARTER_ROOM.map((it, i) => ({ uid: i + 1, ...it })) },
+  };
+  saves[token] = s; byRid.set(s.rid, s); markDirty();
+  return s;
+}
+
+// ALLOWED_ORIGINS(쉼표 구분)를 정하면 그 사이트에서 연 화면만 접속할 수 있다. 예: https://lumengard.vercel.app
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean);
+const wss = new WebSocketServer({
+  server, path: '/ws', maxPayload: 4096,
+  verifyClient: ({ origin, req }) => {
+    if (!ALLOWED_ORIGINS.length) return true;
+    const self = `https://${req.headers.host}`;
+    return origin === self || origin === self.replace('https:', 'http:') || ALLOWED_ORIGINS.includes(origin);
+  },
+});
+const MAX_PLAYERS = Number(process.env.MAX_PLAYERS) || 60;
+// 호스팅 프록시는 조용한 연결을 끊으므로 25초마다 ping, 응답 없는 연결은 정리한다
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws.alive === false) { ws.terminate(); continue; }
+    ws.alive = false; ws.ping();
+  }
+}, 25000);
+const players = new Map();
+let nextId = 1;
+const rand = (a, b) => a + Math.random() * (b - a);
+const randi = (a, b) => Math.floor(rand(a, b + 1));
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+// ── 숲 상태 ──
+const world = {};
+for (const [id, m] of Object.entries(MAPS)) {
+  if (id === 'room') continue;
+  world[id] = {
+    nodes: (m.nodes || []).map((n, i) => ({ id: i, kind: n.kind, x: n.x, y: n.y, alive: true, respawnAt: 0 })),
+    monsters: (m.monsters || []).map((kind, i) => spawnMonster(id, { id: i, kind })),
+  };
+}
+function randomSpot(mapId) {
+  const a = MAPS[mapId].monsterArea;
+  for (let i = 0; i < 50; i++) {
+    const x = rand(a.x1, a.x2), y = rand(a.y1, a.y2);
+    if (!blockedOn(mapId, x, y, 8)) return { x, y };
+  }
+  return { x: (a.x1 + a.x2) / 2, y: (a.y1 + a.y2) / 2 };
+}
+function spawnMonster(mapId, m) {
+  const def = MONSTERS[m.kind];
+  return Object.assign(m, randomSpot(mapId), {
+    hp: def.hp, maxHp: def.hp, alive: true, respawnAt: 0, target: null,
+    vx: 0, vy: 0, nextThink: Date.now() + rand(500, 2000), nextHit: 0, moving: false,
+  });
+}
+
+// ── 플레이어 ──
+const pick = (v, list, def) => (list.includes(v) ? v : def);
+function cleanProfile(p = {}) {
+  const name = String(p.name ?? '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 12) || '신입생';
+  return {
+    name,
+    dept: pick(p.dept, Object.keys(DEPT), 'magic'),
+    style: pick(p.style, Object.keys(STYLES), 'long'),
+    hair: pick(p.hair, Object.values(HAIR), HAIR.indigo),
+    eye: pick(p.eye, Object.values(EYE), EYE.violet),
+    skin: pick(p.skin, Object.keys(SKIN), 'fair'),
+    ears: pick(p.ears, ['human', 'elf'], 'human'),
+  };
+}
+function send(ws, msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); }
+function toMap(mapId, msg, except) {
+  const s = JSON.stringify(msg);
+  for (const p of players.values()) if (p.map === mapId && p !== except && p.ws.readyState === 1) p.ws.send(s);
+}
+function toAll(msg) {
+  const s = JSON.stringify(msg);
+  for (const p of players.values()) if (p.ws.readyState === 1) p.ws.send(s);
+}
+const pub = p => ({ id: p.id, x: p.x, y: p.y, moving: p.moving, profile: p.profile });
+const stats = p => {
+  const s = p.save;
+  return { t: 'stats', hp: p.hp, maxHp: p.maxHp, level: s.level, exp: s.exp, next: expToNext(s.level), gold: s.gold, inv: s.inv, furn: s.furn, rid: s.rid };
+};
+const maxHpOf = level => 30 + (level - 1) * 5;
+
+function roomInfo(mapId) {
+  const owner = byRid.get(mapId.slice(5));
+  return owner ? { rid: owner.rid, owner: owner.profile?.name ?? '?', dept: owner.profile?.dept ?? 'magic', items: owner.room.items } : null;
+}
+function snapshot(p) {
+  const w = world[p.map];
+  const room = p.map.startsWith('room:') ? roomInfo(p.map) : null;
+  return {
+    t: 'map', map: p.map, me: { x: p.x, y: p.y }, room,
+    players: [...players.values()].filter(o => o.map === p.map).map(pub),
+    nodes: w ? w.nodes.map(n => ({ id: n.id, kind: n.kind, x: n.x, y: n.y, alive: n.alive })) : [],
+    monsters: w ? w.monsters.map(m => ({ id: m.id, kind: m.kind, x: m.x, y: m.y, hp: m.hp, maxHp: m.maxHp, alive: m.alive })) : [],
+  };
+}
+function moveTo(p, mapId, at) {
+  if (p.map) toMap(p.map, { t: 'leave', id: p.id }, p);
+  p.map = mapId; p.x = at.x; p.y = at.y; p.moving = false; p.gathering = null;
+  if (mapDef(mapId).safe) p.hp = p.maxHp;
+  send(p.ws, snapshot(p));
+  sync(p);
+  toMap(mapId, { t: 'join', player: pub(p) }, p);
+}
+function give(p, drops) {
+  const got = [];
+  for (const [item, min, max, chance] of drops) {
+    if (Math.random() > chance) continue;
+    const n = randi(min, max);
+    p.save.inv[item] = (p.save.inv[item] || 0) + n;
+    got.push([item, n]);
+  }
+  markDirty();
+  return got;
+}
+function addExp(p, n) {
+  const s = p.save;
+  s.exp += n;
+  while (s.exp >= expToNext(s.level)) {
+    s.exp -= expToNext(s.level); s.level++; p.maxHp = maxHpOf(s.level); p.hp = p.maxHp;
+    toMap(p.map, { t: 'fx', kind: 'levelup', id: p.id });
+    send(p.ws, { t: 'system', text: `레벨이 올랐어요! Lv.${s.level}` });
+  }
+  markDirty();
+}
+// ── 과제 ──
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+function hashStr(str) { let h = 2166136261; for (const c of str) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
+const dailyDef = id => QUESTS_DAILY.find(x => x.id === id);
+function questState(save) {
+  save.quests ??= { main: 0, mainProg: 0, day: '', daily: {} };
+  const q = save.quests, d = today();
+  if (q.day !== d) {
+    // 하루에 3개: 학생마다, 날마다 다르게 고른다
+    const pool = QUESTS_DAILY.map(x => x.id), picked = [];
+    let h = hashStr(save.rid + d);
+    while (picked.length < Math.min(DAILY_COUNT, pool.length)) {
+      const id = pool[h % pool.length];
+      if (!picked.includes(id)) picked.push(id);
+      h = (Math.imul(h ^ (h >>> 15), 2246822507) + 0x9e3779b9) >>> 0;
+    }
+    q.day = d; q.daily = Object.fromEntries(picked.map(id => [id, { prog: 0, claimed: false }]));
+    markDirty();
+  }
+  return q;
+}
+function goalProgress(save, goal, prog) {
+  if (goal.type === 'deliver') {
+    const need = Object.values(goal.items).reduce((a, b) => a + b, 0);
+    const cur = Object.entries(goal.items).reduce((a, [k, n]) => a + Math.min(n, save.inv[k] || 0), 0);
+    return { cur, n: need };
+  }
+  if (goal.type === 'room') return { cur: Math.min(goal.n, save.room.items.length), n: goal.n };
+  return { cur: Math.min(goal.n, prog), n: goal.n };
+}
+function questsView(save) {
+  const q = questState(save), md = QUESTS_MAIN[q.main];
+  return {
+    t: 'quests', total: QUESTS_MAIN.length,
+    main: md ? { idx: q.main, id: md.id, title: md.title, desc: md.desc, talk: md.talk, reward: md.reward, ...goalProgress(save, md.goal, q.mainProg) } : null,
+    daily: Object.entries(q.daily).map(([id, st]) => {
+      const d = dailyDef(id);
+      return { id, title: d.title, desc: d.desc, reward: d.reward, claimed: st.claimed, ...goalProgress(save, d.goal, st.prog) };
+    }),
+  };
+}
+function questEvent(p, type, target) {
+  const save = p.save, q = questState(save), done = [];
+  let changed = false;
+  const md = QUESTS_MAIN[q.main];
+  if (md && md.goal.type === type && md.goal.target === target && q.mainProg < md.goal.n) {
+    q.mainProg++; changed = true; if (q.mainProg === md.goal.n) done.push(md.title);
+  }
+  for (const [id, st] of Object.entries(q.daily)) {
+    const d = dailyDef(id);
+    if (!st.claimed && d.goal.type === type && d.goal.target === target && st.prog < d.goal.n) {
+      st.prog++; changed = true; if (st.prog === d.goal.n) done.push(d.title);
+    }
+  }
+  if (changed) { markDirty(); send(p.ws, questsView(save)); done.forEach(title => send(p.ws, { t: 'questDone', title })); }
+}
+function grant(p, reward) {
+  const s = p.save;
+  s.gold += reward.gold || 0;
+  for (const [k, n] of Object.entries(reward.items || {})) s.inv[k] = (s.inv[k] || 0) + n;
+  for (const [k, n] of Object.entries(reward.furn || {})) s.furn[k] = (s.furn[k] || 0) + n;
+  if (reward.exp) addExp(p, reward.exp);
+  markDirty();
+}
+function sync(p) { send(p.ws, stats(p)); send(p.ws, questsView(p.save)); }
+
+function roomChanged(save) {
+  toMap('room:' + save.rid, { t: 'room', items: save.room.items });
+  markDirty();
+}
+
+wss.on('connection', ws => {
+  let me = null;
+  ws.alive = true;
+  ws.on('pong', () => { ws.alive = true; });
+  if (wss.clients.size > MAX_PLAYERS) { send(ws, { t: 'system', text: '지금은 학원이 꽉 찼어요. 잠시 후 다시 와 주세요.' }); ws.close(); return; }
+  ws.on('message', raw => {
+    let m;
+    try { m = JSON.parse(raw); } catch { return; }
+    if (m.t === 'join' && !me) {
+      const token = typeof m.token === 'string' && /^[a-f0-9]{32}$/.test(m.token) ? m.token : null;
+      if (!token) { send(ws, { t: 'system', text: '접속 키가 올바르지 않아요.' }); ws.close(); return; }
+      for (const o of players.values()) if (o.token === token) o.ws.close(); // 같은 키로 다른 창에서 접속하면 이전 창은 끊는다
+      const save = saves[token] || newSave(token);
+      save.profile = cleanProfile(m.profile); markDirty();
+      me = {
+        id: nextId++, ws, token, save, profile: save.profile, map: null, x: 0, y: 0, moving: false, lastChat: 0,
+        hp: maxHpOf(save.level), maxHp: maxHpOf(save.level), gathering: null, nextAttack: 0, warpAt: 0,
+      };
+      players.set(me.id, me);
+      send(ws, { t: 'welcome', id: me.id, rid: save.rid });
+      const s = MAPS.dorm.spawn;
+      moveTo(me, 'dorm', { x: s.x + rand(-15, 15), y: s.y + rand(-6, 6) });
+      toAll({ t: 'system', text: `${me.profile.name} 님이 들어왔어요.` });
+      return;
+    }
+    if (!me) return;
+    const now = Date.now();
+    const map = mapDef(me.map);
+    const save = me.save;
+
+    if (m.t === 'move') {
+      const b = map.bounds;
+      me.x = Math.max(b.x1, Math.min(b.x2, Number(m.x) || me.x));
+      me.y = Math.max(b.y1, Math.min(b.y2, Number(m.y) || me.y));
+      me.moving = !!m.moving;
+    } else if (m.t === 'warp') {
+      const ex = map.exits[m.exit | 0];
+      if (!ex || now - me.warpAt < 800) return;
+      const pad = 10;
+      if (me.x < ex.x - pad || me.x > ex.x + ex.w + pad || me.y < ex.y - pad || me.y > ex.y + ex.h + pad) return;
+      me.warpAt = now;
+      moveTo(me, ex.to === 'myroom' ? 'room:' + save.rid : ex.to, ex.arrive);
+    } else if (m.t === 'visit') {
+      // 다른 학생 방 (또는 내 방) 으로 바로 가기
+      const target = byRid.get(String(m.rid));
+      if (!target || now - me.warpAt < 800) return;
+      me.warpAt = now;
+      moveTo(me, 'room:' + target.rid, MAPS.room.spawn);
+    } else if (m.t === 'rooms') {
+      send(ws, { t: 'rooms', list: [...players.values()].map(p => ({ rid: p.save.rid, name: p.profile.name, dept: p.profile.dept, here: p.map })) });
+    } else if (m.t === 'place' || m.t === 'pickup' || m.t === 'moveItem') {
+      if (me.map !== 'room:' + save.rid) return; // 내 방에서만 꾸미기
+      const items = save.room.items;
+      if (m.t === 'place') {
+        const kind = String(m.kind);
+        if (!FURNITURE[kind] || !(save.furn[kind] > 0) || !canPlace(items, kind, m.x, m.y)) return;
+        save.furn[kind]--;
+        items.push({ uid: ++save.room.seq, kind, x: m.x, y: m.y });
+      } else if (m.t === 'moveItem') {
+        const it = items.find(i => i.uid === m.uid);
+        if (!it || !canPlace(items, it.kind, m.x, m.y, it.uid)) return;
+        it.x = m.x; it.y = m.y;
+      } else {
+        const i = items.findIndex(it => it.uid === m.uid);
+        if (i < 0) return;
+        const [it] = items.splice(i, 1);
+        save.furn[it.kind] = (save.furn[it.kind] || 0) + 1;
+      }
+      roomChanged(save);
+      sync(me);
+    } else if (m.t === 'craft') {
+      const f = FURNITURE[String(m.kind)];
+      if (!f || !f.recipe) return;
+      const need = Object.entries(f.recipe);
+      const ok = need.every(([k, n]) => (k === 'gold' ? save.gold : save.inv[k] || 0) >= n);
+      if (!ok) { send(ws, { t: 'system', text: `${f.name}을(를) 만들 재료가 부족해요.` }); return; }
+      need.forEach(([k, n]) => { if (k === 'gold') save.gold -= n; else save.inv[k] -= n; });
+      save.furn[m.kind] = (save.furn[m.kind] || 0) + 1;
+      markDirty();
+      send(ws, { t: 'system', text: `${f.name}을(를) 만들었어요! 꾸미기 목록에 들어갔어요.` });
+      sync(me);
+    } else if (m.t === 'buy' || m.t === 'sell') {
+      // 상점: 행상인 옆에서만
+      const npc = (NPCS[me.map] || []).find(n => n.id === 'shop');
+      if (!npc || dist(me, npc) > SHOP_RANGE + 10) { send(ws, { t: 'system', text: '행상인에게 가까이 가야 해요.' }); return; }
+      const n = Math.max(1, Math.min(99, m.n | 0));
+      if (m.t === 'buy') {
+        const entry = SHOP[m.i | 0];
+        if (!entry) return;
+        const cost = entry.price * n;
+        if (save.gold < cost) { send(ws, { t: 'system', text: `골드가 부족해요. (${cost} G 필요)` }); return; }
+        save.gold -= cost;
+        if (entry.item) save.inv[entry.item] = (save.inv[entry.item] || 0) + n;
+        else save.furn[entry.furn] = (save.furn[entry.furn] || 0) + n;
+        const name = entry.item ? ITEMS[entry.item].name : FURNITURE[entry.furn].name;
+        send(ws, { t: 'shop', ok: true, text: `${name} ×${n}을(를) ${cost} G에 샀어요.` });
+      } else {
+        const item = String(m.item);
+        if (!ITEMS[item] || !((save.inv[item] || 0) >= n)) return;
+        save.inv[item] -= n;
+        const earn = ITEMS[item].price * n;
+        save.gold += earn;
+        send(ws, { t: 'shop', ok: true, text: `${ITEMS[item].name} ×${n}을(를) 팔아서 ${earn} G를 받았어요.` });
+      }
+      markDirty();
+      sync(me);
+    } else if (m.t === 'claim') {
+      const npc = (NPCS[me.map] || []).find(n => n.id === 'prof');
+      if (!npc || dist(me, npc) > NPC_RANGE + 10) { send(ws, { t: 'system', text: '엘로딘 교수님 곁에서 보고할 수 있어요.' }); return; }
+      const q = questState(save);
+      let def, prog, finish;
+      if (m.which === 'main') { def = QUESTS_MAIN[q.main]; prog = q.mainProg; finish = () => { q.main++; q.mainProg = 0; }; }
+      else { const st = q.daily[String(m.id)]; if (!st || st.claimed) return; def = dailyDef(String(m.id)); prog = st.prog; finish = () => { st.claimed = true; }; }
+      if (!def) return;
+      const g = goalProgress(save, def.goal, prog);
+      if (g.cur < g.n) { send(ws, { t: 'system', text: '아직 과제를 다 하지 못했어요.' }); return; }
+      if (def.goal.type === 'deliver') for (const [k, n] of Object.entries(def.goal.items)) save.inv[k] -= n;
+      finish();
+      grant(me, def.reward);
+      send(ws, { t: 'claimed', title: def.title, reward: def.reward });
+      sync(me);
+    } else if (m.t === 'use') {
+      const item = String(m.item), def = ITEMS[item];
+      if (!def?.heal || !(save.inv[item] > 0)) return;
+      if (me.hp >= me.maxHp) { send(ws, { t: 'system', text: '체력이 이미 가득해요.' }); return; }
+      save.inv[item]--;
+      const before = me.hp;
+      me.hp = Math.min(me.maxHp, me.hp + def.heal);
+      markDirty();
+      toMap(me.map, { t: 'fx', kind: 'heal', id: me.id, amount: me.hp - before });
+      sync(me);
+    } else if (m.t === 'gather') {
+      const w = world[me.map];
+      const node = w?.nodes[m.id | 0];
+      if (!node || !node.alive || me.gathering || dist(me, node) > GATHER_RANGE + 4) return;
+      me.gathering = { node, until: now + GATHER_MS };
+      toMap(me.map, { t: 'fx', kind: 'gather', id: me.id, node: node.id, ms: GATHER_MS });
+    } else if (m.t === 'attack') {
+      const w = world[me.map];
+      const mon = w?.monsters[m.id | 0];
+      if (!mon || !mon.alive || now < me.nextAttack || dist(me, mon) > ATTACK_RANGE) return;
+      me.nextAttack = now + ATTACK_COOLDOWN;
+      const dmg = 2 + save.level + randi(0, 2);
+      mon.hp -= dmg;
+      mon.target = me.id;
+      toMap(me.map, { t: 'bolt', from: me.id, to: mon.id, dmg, color: DEPT[me.profile.dept].color });
+      if (mon.hp <= 0) {
+        const def = MONSTERS[mon.kind];
+        mon.alive = false; mon.hp = 0; mon.respawnAt = now + def.respawn * 1000; mon.target = null;
+        const gold = randi(def.gold[0], def.gold[1]);
+        save.gold += gold;
+        const got = give(me, def.drops);
+        addExp(me, def.exp);
+        questEvent(me, 'kill', mon.kind);
+        toMap(me.map, { t: 'kill', id: mon.id, by: me.id });
+        send(ws, { t: 'loot', items: got, gold, exp: def.exp, from: def.name });
+        sync(me);
+      }
+    } else if (m.t === 'chat') {
+      const text = String(m.text ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120);
+      if (!text || now - me.lastChat < 600) return;
+      me.lastChat = now;
+      toAll({ t: 'chat', id: me.id, name: me.profile.name, dept: me.profile.dept, text, time: now, map: me.map });
+    }
+  });
+  ws.on('close', () => {
+    if (!me || players.get(me.id) !== me) return;
+    players.delete(me.id);
+    toMap(me.map, { t: 'leave', id: me.id });
+    toAll({ t: 'system', text: `${me.profile.name} 님이 나갔어요.` });
+  });
+});
+
+// ── 월드 틱 (10Hz) ──
+const DT = 0.1;
+setInterval(() => {
+  const now = Date.now();
+  for (const p of players.values()) {
+    const g = p.gathering;
+    if (!g || now < g.until) continue;
+    p.gathering = null;
+    if (!g.node.alive || dist(p, g.node) > GATHER_RANGE + 8) { send(p.ws, { t: 'system', text: '채집이 끊겼어요.' }); continue; }
+    const kind = NODE_KINDS[g.node.kind];
+    g.node.alive = false; g.node.respawnAt = now + kind.respawn * 1000;
+    const got = give(p, kind.drops);
+    addExp(p, 2);
+    questEvent(p, 'gather', g.node.kind);
+    toMap(p.map, { t: 'node', id: g.node.id, alive: false });
+    send(p.ws, { t: 'loot', items: got, gold: 0, exp: 2, from: kind.name });
+    sync(p);
+  }
+  for (const [mapId, w] of Object.entries(world)) {
+    for (const n of w.nodes) if (!n.alive && now >= n.respawnAt) { n.alive = true; toMap(mapId, { t: 'node', id: n.id, alive: true }); }
+    for (const mon of w.monsters) {
+      if (!mon.alive) {
+        if (now >= mon.respawnAt) { spawnMonster(mapId, mon); toMap(mapId, { t: 'spawn', monster: { id: mon.id, kind: mon.kind, x: mon.x, y: mon.y, hp: mon.hp, maxHp: mon.maxHp, alive: true } }); }
+        continue;
+      }
+      const def = MONSTERS[mon.kind];
+      const tgt = mon.target && players.get(mon.target);
+      if (tgt && tgt.map === mapId) {
+        const d = dist(mon, tgt);
+        if (d > 120) mon.target = null;
+        else if (d > 10) { mon.vx = (tgt.x - mon.x) / d * def.speed * 1.4; mon.vy = (tgt.y - mon.y) / d * def.speed * 1.4; }
+        else {
+          mon.vx = mon.vy = 0;
+          if (now >= mon.nextHit) {
+            mon.nextHit = now + 1100;
+            tgt.hp -= def.dmg;
+            toMap(mapId, { t: 'fx', kind: 'hurt', id: tgt.id, dmg: def.dmg });
+            if (tgt.hp <= 0) {
+              tgt.hp = tgt.maxHp; mon.target = null;
+              send(tgt.ws, { t: 'system', text: '기절해서 기숙사로 옮겨졌어요. 체력이 회복됐어요.' });
+              moveTo(tgt, 'dorm', MAPS.dorm.spawn);
+            } else sync(tgt);
+          }
+        }
+      } else {
+        mon.target = null;
+        if (now >= mon.nextThink) {
+          mon.nextThink = now + rand(1200, 3000);
+          if (Math.random() < 0.6) { const a = rand(0, Math.PI * 2); mon.vx = Math.cos(a) * def.speed; mon.vy = Math.sin(a) * def.speed; } else mon.vx = mon.vy = 0;
+        }
+      }
+      const nx = mon.x + mon.vx * DT, ny = mon.y + mon.vy * DT;
+      const a = MAPS[mapId].monsterArea;
+      const inArea = (x, y) => x >= a.x1 - 30 && x <= a.x2 && y >= a.y1 && y <= a.y2;
+      if (!blockedOn(mapId, nx, mon.y, 7) && inArea(nx, mon.y)) mon.x = nx; else mon.vx = -mon.vx;
+      if (!blockedOn(mapId, mon.x, ny, 7) && inArea(mon.x, ny)) mon.y = ny; else mon.vy = -mon.vy;
+      mon.moving = Math.abs(mon.vx) + Math.abs(mon.vy) > 1;
+    }
+  }
+  // 맵별 위치 동기화 (개인 방 포함)
+  const groups = new Map();
+  for (const p of players.values()) { if (!groups.has(p.map)) groups.set(p.map, []); groups.get(p.map).push(p); }
+  for (const [mapId, ps] of groups) {
+    toMap(mapId, {
+      t: 'state', online: players.size,
+      players: ps.map(p => ({ id: p.id, x: p.x, y: p.y, moving: p.moving })),
+      monsters: (world[mapId]?.monsters || []).filter(m => m.alive).map(m => ({ id: m.id, x: Math.round(m.x * 10) / 10, y: Math.round(m.y * 10) / 10, hp: m.hp, moving: m.moving })),
+    });
+  }
+}, DT * 1000);
+
+process.on('SIGINT', async () => { dirty = true; await flush(); process.exit(0); });
+process.on('SIGTERM', async () => { dirty = true; await flush(); process.exit(0); });
+
+server.listen(PORT, () => console.log(`Lumengard server on http://localhost:${PORT} (data: ${DATA_DIR})`));

@@ -1,0 +1,811 @@
+// 루멘가드 클라이언트: 캐릭터 만들기 → 접속 → 기숙사·별빛 숲에서 걷기, 채팅, 채집, 사냥
+import { student, STYLES, HAIR, EYE, SKIN, DEPT } from './art/characters.js';
+import { roomLayout, roomBackground, ROOM_W, ROOM_H } from './art/room.js';
+import { forestLayout, NODE_SPRITES, doormat } from './art/forest.js';
+import * as F from './art/furniture.js';
+import { MAPS, ITEMS, MONSTERS, GATHER_RANGE, ATTACK_RANGE, blockedOn, mapDef, FURNITURE, canPlace, footRect, SHOP, SHOP_RANGE, NPCS, NPC_RANGE } from './art/maps.js';
+import { SERVER_URL } from './config.js';
+const { icon, slime, shroomling } = F;
+
+const S = 3;                        // 화면 배율
+const ANCHOR_X = 18, ANCHOR_Y = 35; // 캐릭터 스프라이트에서 발 위치
+const SPEED = 55;                   // px/초
+const $ = id => document.getElementById(id);
+
+const HAIR_KO = { indigo: '남보라', brown: '갈색', black: '흑발', blonde: '금발', silver: '은발', pink: '분홍', red: '빨강', mint: '민트', violet: '보라' };
+const EYE_KO = { violet: '보라', green: '초록', blue: '파랑', amber: '호박', red: '빨강', gray: '회색' };
+const SKIN_KO = { fair: '하얀', peach: '복숭아', tan: '구릿빛', deep: '갈색' };
+
+// ───────── 캐릭터 만들기 ─────────
+const store = {
+  get() { try { return JSON.parse(localStorage.getItem('lumengard.profile')); } catch { return null; } },
+  set(p) { try { localStorage.setItem('lumengard.profile', JSON.stringify(p)); } catch { /* 저장 못 해도 진행 */ } },
+  // 진행 상황을 불러오는 비밀 키 (이 브라우저에만 있음)
+  token() {
+    let t = null;
+    try { t = localStorage.getItem('lumengard.token'); } catch { /* 없음 */ }
+    if (!t || !/^[a-f0-9]{32}$/.test(t)) {
+      t = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+      try { localStorage.setItem('lumengard.token', t); } catch { /* 이번 접속만 */ }
+    }
+    return t;
+  },
+};
+const TOKEN = store.token();
+let profile = Object.assign({ name: '', dept: 'magic', style: 'long', hair: HAIR.indigo, eye: EYE.violet, skin: 'fair', ears: 'human' }, store.get() || {});
+
+function optButton(container, { label, selected, onClick, swatch, cls, child }) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'opt' + (swatch ? ' swatch' : '') + (cls ? ' ' + cls : '') + (selected ? ' sel' : '');
+  if (swatch) { b.style.background = swatch; b.title = label; } else if (child) { b.append(child, label); } else { b.textContent = label; }
+  b.addEventListener('click', onClick);
+  container.append(b);
+}
+
+function renderCreate() {
+  $('portrait').replaceChildren(student(profile).canvas(6));
+  const groups = {
+    'o-dept': Object.entries(DEPT).map(([k, d]) => ({ label: d.name, key: 'dept', val: k })),
+    'o-style': Object.entries(STYLES).map(([k, s]) => ({ label: s.name, key: 'style', val: k, cls: 'style', child: student({ ...profile, style: k }).canvas(2) })),
+    'o-hair': Object.entries(HAIR).map(([k, c]) => ({ label: HAIR_KO[k], key: 'hair', val: c, swatch: c })),
+    'o-eye': Object.entries(EYE).map(([k, c]) => ({ label: EYE_KO[k], key: 'eye', val: c, swatch: c })),
+    'o-skin': Object.entries(SKIN).map(([k, c]) => ({ label: SKIN_KO[k], key: 'skin', val: k, swatch: c[0] })),
+    'o-ears': [{ label: '사람 귀', key: 'ears', val: 'human' }, { label: '엘프 귀', key: 'ears', val: 'elf' }],
+  };
+  for (const [id, opts] of Object.entries(groups)) {
+    const el = $(id); el.replaceChildren();
+    opts.forEach(o => optButton(el, { ...o, selected: profile[o.key] === o.val, onClick: () => { profile[o.key] = o.val; renderCreate(); } }));
+  }
+}
+$('name').value = profile.name;
+$('name').addEventListener('input', e => { profile.name = e.target.value; });
+$('enter').addEventListener('click', () => {
+  profile.name = $('name').value.trim();
+  if (!profile.name) { $('name').focus(); $('name').placeholder = '이름이 필요해요!'; return; }
+  store.set(profile);
+  startGame();
+});
+$('edit').addEventListener('click', () => {
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  $('game').classList.add('hidden'); $('create').classList.remove('hidden');
+  renderCreate();
+});
+renderCreate();
+
+// ───────── 맵 그림 준비 ─────────
+const cv = $('cv'), ctx = cv.getContext('2d');
+cv.width = ROOM_W * S; cv.height = ROOM_H * S;
+ctx.imageSmoothingEnabled = false;
+
+function prepLayout({ bg, objects }) {
+  return { bg: bg.canvas(S), objects: objects.map(o => ({ ...o, img: o.s.canvas(S), kind: 'obj' })) };
+}
+const dormRaw = roomLayout();
+dormRaw.bg.blit(doormat(), 110, 175);
+const LAYOUTS = { dorm: prepLayout(dormRaw), forest: prepLayout(forestLayout()) };
+const NODE_IMG = Object.fromEntries(Object.entries(NODE_SPRITES).map(([k, f]) => [k, { on: f(true), off: f(false) }]))
+const NODE_CANVAS = Object.fromEntries(Object.entries(NODE_IMG).map(([k, v]) => [k, { on: v.on.canvas(S), off: v.off.canvas(S), w: v.on.w, h: v.on.h }]));
+const MON_SPR = { slime: slime(), shroom: shroomling() };
+const MON_CANVAS = Object.fromEntries(Object.entries(MON_SPR).map(([k, p]) => [k, { img: p.canvas(S), w: p.w, h: p.h }]));
+
+// ── 가구 그림 ──
+const FURN_MAKE = {
+  bed: () => F.bed(), desk: () => F.desk(), chair: () => F.chair(), bookshelf: () => F.bookshelf(), chest: () => F.chest(),
+  plant: () => F.plant(), cauldron: () => F.cauldron(), crystalBall: () => F.crystalBall(), rug: () => F.rug(),
+  window: () => F.windowArch(), potionShelf: () => F.potionShelf(), candle: () => F.floatingCandle(),
+  lamp: () => F.lamp(), clock: () => F.clock(),
+  banner: dept => F.banner(DEPT[dept].color, DEPT[dept].emblem),
+};
+const NPC_IMG = new Map(Object.values(NPCS).flat().map(n => [n.id, student(n.look).canvas(S)]));
+const npcsHere = () => NPCS[mapId] || [];
+const furnCache = new Map();
+function furn(kind, dept = 'magic') {
+  const key = kind === 'banner' ? `${kind}:${dept}` : kind;
+  if (!furnCache.has(key)) { const pix = FURN_MAKE[kind](dept); furnCache.set(key, { pix, img: pix.canvas(S) }); }
+  return furnCache.get(key);
+}
+// 개인 방: 벽·러그는 배경에 굽고, 바닥 가구는 캐릭터와 앞뒤 정렬
+function buildRoomLayout(room, hideUid = null) {
+  const bg = roomBackground();
+  bg.blit(doormat(), 110, 175);
+  const items = room.items.filter(i => i.uid !== hideUid);
+  for (const layer of ['wall', 'rug']) items.filter(i => FURNITURE[i.kind].layer === layer).forEach(i => bg.blit(furn(i.kind, room.dept).pix, i.x, i.y));
+  const objects = items.filter(i => FURNITURE[i.kind].layer === 'floor').map(i => ({
+    uid: i.uid, kind: 'obj', x: i.x, y: i.y, img: furn(i.kind, room.dept).img, z: i.y + FURNITURE[i.kind].h,
+    block: footRect(i.kind, i.x, i.y), shadow: true, w: FURNITURE[i.kind].w,
+  }));
+  return { bg: bg.canvas(S), objects };
+}
+
+// ───────── 상태 ─────────
+let ws = null, myId = null, mapId = 'dorm';
+const players = new Map();
+let nodes = [], monsters = new Map();
+const keys = new Set();
+let target = null, pendingGather = null, pendingAttack = null, pendingNpc = null;
+let quests = null;
+let lastSent = 0, lastSentKey = '', lastWarp = 0;
+const bolts = [], floats = [], puffs = [];
+let myStats = { hp: 30, maxHp: 30, level: 1, exp: 0, next: 20, gold: 0, inv: {}, furn: {}, rid: null };
+let room = null;            // 지금 있는 개인 방 { rid, owner, dept, items }
+let decor = false;          // 꾸미기 모드
+let ghost = null;           // { kind, uid, x, y, ok } 놓을/옮길 가구
+let hover = null;           // 마우스 위치 (방 좌표)
+const layoutNow = () => (room ? room.layout : LAYOUTS[mapId]);
+const isMyRoom = () => room && room.rid === myStats.rid;
+
+function addPlayer(p) {
+  players.set(p.id, {
+    id: p.id, profile: p.profile, x: p.x, y: p.y, tx: p.x, ty: p.y, moving: p.moving,
+    img: student(p.profile).canvas(S), bubble: null, gather: null, hurtUntil: 0,
+  });
+}
+function addMonster(m) {
+  monsters.set(m.id, { ...m, tx: m.x, ty: m.y, hitUntil: 0 });
+}
+const me = () => players.get(myId);
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const float = (x, y, text, color, ms = 1200) => floats.push({ x, y, text, color, t0: performance.now(), ms });
+
+function logLine(parts, cls) {
+  const div = document.createElement('div');
+  if (cls) div.className = cls;
+  parts.forEach(part => {
+    if (typeof part === 'string') div.append(part);
+    else { const s = document.createElement('span'); s.textContent = part.text; if (part.color) s.style.color = part.color; if (part.cls) s.className = part.cls; div.append(s); }
+  });
+  const log = $('log');
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
+  log.append(div);
+  while (log.children.length > 200) log.firstChild.remove();
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+const hhmm = t => new Date(t).toTimeString().slice(0, 5);
+
+// ───────── HUD, 가방 ─────────
+function renderStats() {
+  const s = myStats;
+  $('hp-fill').style.width = `${Math.max(0, s.hp / s.maxHp * 100)}%`;
+  $('hp-text').textContent = `${Math.max(0, s.hp)}/${s.maxHp}`;
+  $('lv').textContent = s.level;
+  $('exp-fill').style.width = `${s.exp / s.next * 100}%`;
+  $('gold').textContent = s.gold;
+  renderBag();
+  renderDecor();
+  renderShop();
+}
+
+// ── 꾸미기 패널: 가진 가구 놓기 + 재료로 만들기 ──
+const recipeText = r => Object.entries(r).map(([k, n]) => (k === 'gold' ? `${n} G` : `${ITEMS[k].name} ${n}`)).join(' + ');
+const canCraft = r => Object.entries(r).every(([k, n]) => (k === 'gold' ? myStats.gold : myStats.inv[k] || 0) >= n);
+function renderDecor() {
+  $('decor-btn').classList.toggle('hidden', !isMyRoom());
+  $('decor').classList.toggle('hidden', !(decor && isMyRoom()));
+  if (!decor) return;
+  const list = $('decor-list'); list.replaceChildren();
+  $('decor-sel').textContent = ghost ? `${FURNITURE[ghost.kind].name} ${ghost.uid ? '옮기는 중' : '놓는 중'} · 클릭해서 내려놓기 · Esc 취소` : '가구를 고르거나, 방에 놓인 가구를 클릭해서 옮겨요';
+  $('decor-pickup').classList.toggle('hidden', !ghost?.uid);
+  Object.entries(FURNITURE).forEach(([kind, f]) => {
+    const n = myStats.furn[kind] || 0;
+    const row = document.createElement('div'); row.className = 'drow' + (ghost?.kind === kind && !ghost.uid ? ' sel' : '');
+    const pv = document.createElement('div'); pv.className = 'dpv';
+    const pix = furn(kind, myStats.dept).pix, sc = Math.max(1, Math.min(2, Math.floor(44 / Math.max(pix.w, pix.h) * 2) / 2 || 1));
+    pv.append(pix.canvas(sc >= 1 ? Math.floor(sc) : 1));
+    const info = document.createElement('div'); info.className = 'dinfo';
+    const nm = document.createElement('b'); nm.textContent = `${f.name} `;
+    const cnt = document.createElement('span'); cnt.textContent = `×${n}`; cnt.className = n ? 'have' : 'none';
+    const rc = document.createElement('small'); rc.textContent = f.recipe ? recipeText(f.recipe) : '행상인 상점에서 팔아요';
+    info.append(nm, cnt, document.createElement('br'), rc);
+    const btns = document.createElement('div'); btns.className = 'dbtns';
+    const put = document.createElement('button'); put.textContent = '놓기'; put.disabled = !n;
+    put.onclick = () => { ghost = { kind, uid: null, x: 0, y: 0, ok: false }; renderDecor(); };
+    const mk = document.createElement('button'); mk.textContent = '만들기'; mk.disabled = !f.recipe || !canCraft(f.recipe);
+    mk.onclick = () => sendMsg({ t: 'craft', kind });
+    btns.append(put, mk);
+    row.append(pv, info, btns);
+    list.append(row);
+  });
+}
+function setDecor(on) {
+  decor = on && isMyRoom();
+  ghost = null;
+  if (room) room.layout = buildRoomLayout(room);
+  $('decor-btn').textContent = decor ? '꾸미기 끝내기' : '🪑 방 꾸미기';
+  renderDecor();
+}
+$('decor-btn').addEventListener('click', () => setDecor(!decor));
+$('decor-pickup').addEventListener('click', () => {
+  if (ghost?.uid) sendMsg({ t: 'pickup', uid: ghost.uid });
+  ghost = null; renderDecor();
+});
+
+// ── 상점 (행상인) ──
+let shopTab = 'buy';
+const nearShop = () => { const m = me(); const n = npcsHere().find(x => x.id === 'shop'); return m && n && dist(m, n) <= SHOP_RANGE ? n : null; };
+const nearNpc = (id = null) => { const m = me(); if (!m) return null; return npcsHere().filter(n => (!id || n.id === id) && dist(m, n) <= NPC_RANGE).sort((a, b) => dist(m, a) - dist(m, b))[0] || null; };
+function openNpc(n) { if (n.id === 'shop') openShop(); else if (n.id === 'prof') openQuest(); }
+function openShop() { $('shop').classList.remove('hidden'); renderShop(); }
+function closeShop() { $('shop').classList.add('hidden'); }
+document.querySelectorAll('#shop .tab').forEach(b => b.addEventListener('click', () => { shopTab = b.dataset.tab; renderShop(); }));
+$('shop-close').addEventListener('click', closeShop);
+function shopRow(iconCanvas, name, sub, btns) {
+  const row = document.createElement('div'); row.className = 'srow';
+  const pv = document.createElement('div'); pv.className = 'dpv'; pv.append(iconCanvas);
+  const info = document.createElement('div'); info.className = 'dinfo';
+  const b = document.createElement('b'); b.textContent = name;
+  const sm = document.createElement('small'); sm.textContent = sub;
+  info.append(b, document.createElement('br'), sm);
+  const bx = document.createElement('div'); bx.className = 'dbtns';
+  btns.forEach(([label, fn, dis]) => { const k = document.createElement('button'); k.textContent = label; k.disabled = !!dis; k.onclick = fn; bx.append(k); });
+  row.append(pv, info, bx);
+  return row;
+}
+function renderShop() {
+  if ($('shop').classList.contains('hidden')) return;
+  $('shop-gold').textContent = myStats.gold;
+  document.querySelectorAll('#shop .tab').forEach(b => b.classList.toggle('on', b.dataset.tab === shopTab));
+  const list = $('shop-list'); list.replaceChildren();
+  if (shopTab === 'buy') {
+    SHOP.forEach((e, i) => {
+      const isItem = !!e.item;
+      const name = isItem ? ITEMS[e.item].name : FURNITURE[e.furn].name;
+      const sub = `${e.price} G · ${isItem ? ITEMS[e.item].desc : '가구 · 꾸미기 목록으로 들어가요'}`;
+      const pix = isItem ? icon(ITEMS[e.item].icon) : furn(e.furn, myStats.dept).pix;
+      list.append(shopRow(pix.canvas(pix.h > 30 ? 1 : 2), name, sub, [['사기', () => sendMsg({ t: 'buy', i, n: 1 }), myStats.gold < e.price]]));
+    });
+  } else {
+    const have = Object.entries(myStats.inv).filter(([, n]) => n > 0);
+    if (!have.length) { list.textContent = '팔 물건이 없어요. 숲에서 채집하거나 사냥해 보세요.'; return; }
+    have.forEach(([id, n]) => {
+      const it = ITEMS[id]; if (!it) return;
+      list.append(shopRow(icon(it.icon).canvas(2), `${it.name} ×${n}`, `하나에 ${it.price} G · 모두 팔면 ${it.price * n} G`, [
+        ['1개 팔기', () => sendMsg({ t: 'sell', item: id, n: 1 })],
+        ['모두 팔기', () => sendMsg({ t: 'sell', item: id, n })],
+      ]));
+    });
+  }
+}
+function usePotion() {
+  const id = ['potion', 'bigPotion'].find(k => (myStats.inv[k] || 0) > 0);
+  if (id) sendMsg({ t: 'use', item: id }); else logLine([{ text: '물약이 없어요. 행상인에게서 살 수 있어요.' }], 'sys');
+}
+
+// ── 과제 (엘로딘 교수) ──
+const rewardText = r => [r.gold && `${r.gold} G`, r.exp && `${r.exp} EXP`,
+  ...Object.entries(r.items || {}).map(([k, n]) => `${ITEMS[k].name} ×${n}`),
+  ...Object.entries(r.furn || {}).map(([k, n]) => `${FURNITURE[k].name} ×${n}`)].filter(Boolean).join(' · ');
+const questReady = () => !!quests && ((quests.main && quests.main.cur >= quests.main.n) || quests.daily.some(d => !d.claimed && d.cur >= d.n));
+function openQuest() { $('quest').classList.remove('hidden'); renderQuest(); }
+function closeQuest() { $('quest').classList.add('hidden'); }
+$('quest-close').addEventListener('click', closeQuest);
+function progRow(q, extra) {
+  const row = document.createElement('div'); row.className = 'qrow' + (q.cur >= q.n ? ' ok' : '') + (q.claimed ? ' claimed' : '');
+  const t = document.createElement('b'); t.textContent = q.title;
+  const d = document.createElement('div'); d.className = 'qdesc'; d.textContent = q.desc;
+  const bar = document.createElement('div'); bar.className = 'qbar';
+  const fill = document.createElement('i'); fill.style.width = `${q.cur / q.n * 100}%`; bar.append(fill);
+  const num = document.createElement('span'); num.className = 'qnum'; num.textContent = q.claimed ? '완료' : `${q.cur}/${q.n}`;
+  row.append(t, num, d, bar);
+  if (extra) row.append(extra);
+  return row;
+}
+function renderTracker() {
+  const box = $('tracker-list'); box.replaceChildren();
+  if (!quests) return;
+  if (quests.main) {
+    const r = progRow(quests.main);
+    if (quests.main.cur >= quests.main.n) { const h = document.createElement('div'); h.className = 'qhint'; h.textContent = '✔ 엘로딘 교수님께 보고하세요'; r.append(h); }
+    const tag = document.createElement('small'); tag.className = 'qtag'; tag.textContent = `본 과제 ${quests.main.idx + 1}/${quests.total}`;
+    r.prepend(tag); box.append(r);
+  } else {
+    const done = document.createElement('div'); done.className = 'qdesc'; done.textContent = '본 과제를 모두 마쳤어요!'; box.append(done);
+  }
+  quests.daily.forEach(q => { const r = progRow(q); const tag = document.createElement('small'); tag.className = 'qtag'; tag.textContent = '오늘의 의뢰'; r.prepend(tag); box.append(r); });
+}
+function renderQuest() {
+  if ($('quest').classList.contains('hidden') || !quests) return;
+  const m = quests.main;
+  $('quest-talk').textContent = m ? m.talk : '모든 과제를 마쳤군요. 정말 훌륭해요! 오늘의 의뢰도 잊지 말아요.';
+  const box = $('quest-list'); box.replaceChildren();
+  const btn = (label, ok, fn) => { const b = document.createElement('button'); b.textContent = label; b.disabled = !ok; b.onclick = fn; return b; };
+  if (m) {
+    const rw = document.createElement('div'); rw.className = 'qreward'; rw.textContent = `보상: ${rewardText(m.reward)}`;
+    const wrap = document.createElement('div'); wrap.className = 'qact';
+    wrap.append(rw, btn('보고하기', m.cur >= m.n, () => sendMsg({ t: 'claim', which: 'main' })));
+    box.append(progRow(m, wrap));
+  }
+  const h = document.createElement('div'); h.className = 'qhead'; h.textContent = '오늘의 의뢰 (매일 바뀌어요)'; box.append(h);
+  quests.daily.forEach(q => {
+    const rw = document.createElement('div'); rw.className = 'qreward'; rw.textContent = `보상: ${rewardText(q.reward)}`;
+    const wrap = document.createElement('div'); wrap.className = 'qact';
+    wrap.append(rw, btn(q.claimed ? '받음' : '보고하기', !q.claimed && q.cur >= q.n, () => sendMsg({ t: 'claim', which: 'daily', id: q.id })));
+    box.append(progRow(q, wrap));
+  });
+}
+
+// ── 방 놀러가기 ──
+$('visit-btn').addEventListener('click', () => {
+  const v = $('visit');
+  if (!v.classList.contains('hidden')) { v.classList.add('hidden'); return; }
+  sendMsg({ t: 'rooms' });
+});
+$('visit-close').addEventListener('click', () => $('visit').classList.add('hidden'));
+function showRooms(list) {
+  const box = $('visit-list'); box.replaceChildren();
+  const mine = list.find(r => r.rid === myStats.rid);
+  const ordered = [...(mine ? [mine] : []), ...list.filter(r => r.rid !== myStats.rid)];
+  ordered.forEach(r => {
+    const b = document.createElement('button'); b.className = 'vrow';
+    const dot = document.createElement('i'); dot.style.background = DEPT[r.dept].color;
+    const nm = document.createElement('span'); nm.textContent = r.rid === myStats.rid ? '내 방' : `${r.name}의 방`;
+    b.append(dot, nm);
+    b.onclick = () => { sendMsg({ t: 'visit', rid: r.rid }); $('visit').classList.add('hidden'); };
+    box.append(b);
+  });
+  $('visit').classList.remove('hidden');
+}
+function renderBag() {
+  const grid = $('bag-grid'); grid.replaceChildren();
+  const entries = Object.entries(myStats.inv).filter(([, n]) => n > 0);
+  if (!entries.length) { grid.textContent = '아직 비어 있어요. 숲에서 채집하거나 사냥해 보세요.'; return; }
+  entries.forEach(([id, n]) => {
+    const it = ITEMS[id]; if (!it) return;
+    const cell = document.createElement('div'); cell.className = 'cell'; cell.title = it.name;
+    cell.append(icon(it.icon).canvas(3));
+    const c = document.createElement('b'); c.textContent = n; cell.append(c);
+    const nm = document.createElement('span'); nm.textContent = it.name; cell.append(nm);
+    if (it.heal) { const u = document.createElement('button'); u.className = 'use'; u.textContent = '사용'; u.onclick = () => sendMsg({ t: 'use', item: id }); cell.append(u); }
+    grid.append(cell);
+  });
+}
+$('bag-btn').addEventListener('click', () => $('bag').classList.toggle('hidden'));
+$('bag-close').addEventListener('click', () => $('bag').classList.add('hidden'));
+
+// ───────── 접속 ─────────
+function startGame() {
+  $('create').classList.add('hidden'); $('game').classList.remove('hidden'); $('lost').classList.add('hidden');
+  $('hud-face').replaceChildren(student(profile).canvas(1));
+  $('hud-name').textContent = profile.name;
+  $('hud-dept').textContent = DEPT[profile.dept].name;
+  $('hud-dept').style.background = DEPT[profile.dept].color;
+  players.clear(); myId = null;
+  connect();
+}
+
+function enterMap(m) {
+  mapId = m.map;
+  room = m.room ? { ...m.room } : null;
+  if (room) room.layout = buildRoomLayout(room);
+  decor = false; ghost = null; closeShop(); closeQuest();
+  $('decor-btn').textContent = '🪑 방 꾸미기';
+  players.clear(); monsters.clear();
+  m.players.forEach(addPlayer);
+  nodes = m.nodes;
+  m.monsters.forEach(addMonster);
+  bolts.length = floats.length = puffs.length = 0;
+  target = pendingGather = pendingAttack = null;
+  const mine = players.get(myId);
+  if (mine) { mine.x = mine.tx = m.me.x; mine.y = mine.ty = m.me.y; }
+  const where = room ? (room.rid === myStats.rid ? '내 방' : `${room.owner}의 방`) : MAPS[mapId].name;
+  $('loc').textContent = where;
+  $('hint').textContent = mapId === 'forest'
+    ? '채집: 덤불·버섯·수정을 클릭하거나 E · 사냥: 몬스터를 클릭하거나 Space · 가방: I'
+    : room ? (room.rid === myStats.rid ? '🪑 방 꾸미기 버튼으로 가구를 놓고 옮겨요 · 아래 발판으로 나가면 공용실' : '구경 중이에요 · 아래 발판으로 나가면 공용실')
+      : '행상인 모모: 상점 · 엘로딘 교수: 과제 · 아래 발판: 별빛 숲 · 오른쪽 끝: 내 방 · 물약: Q · Enter로 채팅';
+  renderDecor();
+  logLine([{ text: `${where}에 왔어요.` }], 'sys');
+}
+
+function connect() {
+  ws = new WebSocket(SERVER_URL || `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', profile, token: TOKEN }));
+  ws.onmessage = e => {
+    let m; try { m = JSON.parse(e.data); } catch { return; }
+    const now = performance.now();
+    switch (m.t) {
+      case 'welcome': myId = m.id; myStats.rid = m.rid; break;
+      case 'map': enterMap(m); break;
+      case 'join': addPlayer(m.player); break;
+      case 'leave': players.delete(m.id); break;
+      case 'stats': myStats = { ...m, dept: profile.dept }; renderStats(); break;
+      case 'room':
+        if (room) { room.items = m.items; room.layout = buildRoomLayout(room, ghost?.uid); }
+        break;
+      case 'rooms': showRooms(m.list); break;
+      case 'quests': quests = m; renderTracker(); renderQuest(); break;
+      case 'questDone': { const mm = me(); if (mm) float(mm.x, mm.y - 42, '과제 완료!', '#ffd25a', 1800); logLine([{ text: `📜 「${m.title}」 완료! 엘로딘 교수님께 보고하세요.` }], 'loot'); break; }
+      case 'claimed': { const mm = me(); if (mm) float(mm.x, mm.y - 42, '보상 획득!', '#ffd25a', 1600); logLine([{ text: `📜 「${m.title}」 보고 완료 · ${rewardText(m.reward)}` }], 'loot'); break; }
+      case 'shop': logLine([{ text: m.text }], 'loot'); { const mm = me(); if (mm) float(mm.x, mm.y - 36, '✓', '#ffd25a', 800); } break;
+      case 'state':
+        $('hud-online').textContent = m.online;
+        m.players.forEach(s => { const p = players.get(s.id); if (p && s.id !== myId) { p.tx = s.x; p.ty = s.y; p.moving = s.moving; } });
+        (m.monsters || []).forEach(s => { const mo = monsters.get(s.id); if (mo) { mo.tx = s.x; mo.ty = s.y; mo.hp = s.hp; mo.moving = s.moving; } });
+        break;
+      case 'node': { const n = nodes[m.id]; if (n) n.alive = m.alive; break; }
+      case 'spawn': addMonster(m.monster); break;
+      case 'bolt': {
+        const from = players.get(m.from), to = monsters.get(m.to);
+        if (from && to) bolts.push({ x0: from.x, y0: from.y - 16, to: m.to, t0: now, dur: 220, color: m.color, dmg: m.dmg });
+        break;
+      }
+      case 'kill': {
+        const mo = monsters.get(m.id);
+        if (mo) {
+          mo.alive = false;
+          for (let i = 0; i < 10; i++) puffs.push({ x: mo.x, y: mo.y - 8, vx: (Math.random() - 0.5) * 50, vy: -Math.random() * 40, t0: now, color: m.by === myId ? '#fff3b0' : '#ffffff' });
+          setTimeout(() => monsters.delete(m.id), 250);
+        }
+        break;
+      }
+      case 'fx': {
+        const p = players.get(m.id);
+        if (!p) break;
+        if (m.kind === 'gather') p.gather = { t0: now, ms: m.ms };
+        if (m.kind === 'hurt') { p.hurtUntil = now + 300; float(p.x, p.y - 34, `-${m.dmg}`, '#ff6b6b'); }
+        if (m.kind === 'levelup') float(p.x, p.y - 40, 'LEVEL UP!', '#ffd25a', 1800);
+        if (m.kind === 'heal') float(p.x, p.y - 34, `+${m.amount}`, '#7dff8a');
+        break;
+      }
+      case 'loot': {
+        const mine = me();
+        const names = m.items.map(([id, n]) => `${ITEMS[id]?.name ?? id} ×${n}`);
+        if (mine) {
+          mine.gather = null;
+          names.forEach((t, i) => setTimeout(() => float(mine.x, mine.y - 36, `+${t}`, '#c8ffb0'), i * 250));
+          if (m.gold) setTimeout(() => float(mine.x, mine.y - 36, `+${m.gold} G`, '#ffd25a'), names.length * 250);
+        }
+        logLine([{ text: `${m.from}: ` }, names.join(', ') || '아무것도 없었어요', m.gold ? ` · +${m.gold} G` : '', ` · +${m.exp} EXP`], 'loot');
+        break;
+      }
+      case 'chat': {
+        const p = players.get(m.id);
+        if (p) p.bubble = { text: m.text, until: now + 5000 };
+        logLine([{ text: m.name, color: DEPT[m.dept]?.color }, ' : ', m.text, { text: hhmm(m.time), cls: 't' }]);
+        break;
+      }
+      case 'system': logLine([{ text: m.text }], 'sys'); break;
+    }
+  };
+  ws.onclose = () => { $('lost').classList.remove('hidden'); };
+}
+$('reconnect').addEventListener('click', () => { $('lost').classList.add('hidden'); players.clear(); connect(); });
+const sendMsg = msg => { if (ws?.readyState === 1) ws.send(JSON.stringify(msg)); };
+
+// ───────── 입력 ─────────
+const KEYMAP = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0], w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0], W: [0, -1], S: [0, 1], A: [-1, 0], D: [1, 0] };
+function nearestNode() {
+  const m = me(); if (!m) return null;
+  return nodes.filter(n => n.alive && dist(m, n) <= GATHER_RANGE).sort((a, b) => dist(m, a) - dist(m, b))[0] || null;
+}
+function nearestMonster() {
+  const m = me(); if (!m) return null;
+  return [...monsters.values()].filter(x => x.alive && dist(m, x) <= ATTACK_RANGE).sort((a, b) => dist(m, a) - dist(m, b))[0] || null;
+}
+function tryAttack(mo) {
+  const m = me(); if (!m || !mo?.alive) return;
+  if (dist(m, mo) <= ATTACK_RANGE) { sendMsg({ t: 'attack', id: mo.id }); pendingAttack = null; target = null; }
+  else { pendingAttack = mo.id; target = { x: mo.x, y: mo.y }; }
+}
+function tryGather(n) {
+  const m = me(); if (!m || !n?.alive) return;
+  if (dist(m, n) <= GATHER_RANGE) { sendMsg({ t: 'gather', id: n.id }); pendingGather = null; target = null; }
+  else { pendingGather = n.id; target = { x: n.x, y: n.y + 8 }; }
+}
+window.addEventListener('keydown', e => {
+  if ($('game').classList.contains('hidden')) return;
+  const typing = document.activeElement === $('chat-input');
+  if (e.key === 'Enter' && !typing) { e.preventDefault(); $('chat-input').focus(); return; }
+  if (e.key === 'Escape') {
+    if (typing) $('chat-input').blur();
+    $('bag').classList.add('hidden'); $('visit').classList.add('hidden'); closeShop(); closeQuest();
+    if (ghost) { ghost = null; room.layout = buildRoomLayout(room); renderDecor(); }
+    return;
+  }
+  if (typing) return;
+  if (KEYMAP[e.key]) { keys.add(e.key); target = null; pendingGather = pendingAttack = null; e.preventDefault(); return; }
+  if (e.key === 'e' || e.key === 'E') { const npc = nearNpc(); if (npc) openNpc(npc); else { const n = nearestNode(); if (n) tryGather(n); } }
+  if (e.key === 'q' || e.key === 'Q') usePotion();
+  if (e.key === ' ') { e.preventDefault(); const mo = nearestMonster(); if (mo) tryAttack(mo); }
+  if (e.key === 'i' || e.key === 'I') $('bag').classList.toggle('hidden');
+});
+window.addEventListener('keyup', e => keys.delete(e.key));
+window.addEventListener('blur', () => keys.clear());
+const roomPos = e => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * ROOM_W, y: (e.clientY - r.top) / r.height * ROOM_H }; };
+// 가구는 마우스가 가구의 발밑 가운데(벽 가구는 정가운데)에 오도록, 2px 격자에 맞춘다
+function ghostAt(kind, p) {
+  const f = FURNITURE[kind];
+  const ax = p.x - f.w / 2, ay = f.layer === 'wall' ? p.y - f.h / 2 : p.y - f.h + (f.layer === 'rug' ? f.h / 2 : 3);
+  return { x: Math.round(ax / 2) * 2, y: Math.round(ay / 2) * 2 };
+}
+function updateGhost() {
+  if (!ghost || !hover) return;
+  const { x, y } = ghostAt(ghost.kind, hover);
+  ghost.x = x; ghost.y = y; ghost.ok = canPlace(room.items, ghost.kind, x, y, ghost.uid);
+}
+cv.addEventListener('pointermove', e => { hover = roomPos(e); updateGhost(); });
+cv.addEventListener('pointerleave', () => { hover = null; });
+function decorClick(p) {
+  if (ghost) {
+    updateGhost();
+    if (!ghost.ok) return;
+    if (ghost.uid) { sendMsg({ t: 'moveItem', uid: ghost.uid, x: ghost.x, y: ghost.y }); ghost = null; room.layout = buildRoomLayout(room); }
+    else {
+      sendMsg({ t: 'place', kind: ghost.kind, x: ghost.x, y: ghost.y });
+      if ((myStats.furn[ghost.kind] || 0) <= 1) ghost = null;
+    }
+    renderDecor();
+    return;
+  }
+  // 놓인 가구 집기: 앞에 있는 것(바닥 → 러그 → 벽 순)부터
+  const hit = [...room.items].sort((a, b) => {
+    const order = { floor: 0, wall: 1, rug: 2 };
+    return order[FURNITURE[a.kind].layer] - order[FURNITURE[b.kind].layer] || (b.y + FURNITURE[b.kind].h) - (a.y + FURNITURE[a.kind].h);
+  }).find(i => p.x >= i.x && p.x < i.x + FURNITURE[i.kind].w && p.y >= i.y && p.y < i.y + FURNITURE[i.kind].h);
+  if (hit) {
+    ghost = { kind: hit.kind, uid: hit.uid, x: hit.x, y: hit.y, ok: true };
+    room.layout = buildRoomLayout(room, hit.uid);
+    renderDecor();
+  }
+}
+cv.addEventListener('pointerdown', e => {
+  const { x, y } = roomPos(e);
+  $('chat-input').blur();
+  if (decor && isMyRoom()) { hover = { x, y }; decorClick({ x, y }); return; }
+  pendingGather = pendingAttack = null;
+  const npc = npcsHere().find(n => Math.abs(x - n.x) < 12 && y > n.y - 32 && y < n.y + 3);
+  if (npc) { if (nearNpc(npc.id)) openNpc(npc); else { pendingNpc = npc.id; target = { x: npc.x, y: npc.y + 10 }; } return; }
+  pendingNpc = null;
+  const mo = [...monsters.values()].find(m => m.alive && Math.abs(x - m.x) < 13 && y > m.y - 22 && y < m.y + 4);
+  if (mo) { tryAttack(mo); return; }
+  const n = nodes.find(n => n.alive && Math.abs(x - n.x) < 12 && y > n.y - 20 && y < n.y + 4);
+  if (n) { tryGather(n); return; }
+  target = { x, y };
+});
+$('chat-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const text = $('chat-input').value.trim();
+  if (text) sendMsg({ t: 'chat', text });
+  $('chat-input').value = '';
+});
+
+// ───────── 이동, 충돌, 출구 ─────────
+function blocked(x, y) {
+  if (blockedOn(mapId, x, y)) return true;
+  return layoutNow().objects.some(o => o.block && x + 4 > o.block.x && x - 4 < o.block.x + o.block.w && y + 1 > o.block.y && y - 2 < o.block.y + o.block.h);
+}
+function stepMe(dt, now) {
+  const m = me();
+  if (!m) return;
+  let dx = 0, dy = 0;
+  keys.forEach(k => { dx += KEYMAP[k][0]; dy += KEYMAP[k][1]; });
+  if (!dx && !dy && target) {
+    const ex = target.x - m.x, ey = target.y - m.y, d = Math.hypot(ex, ey);
+    if (d < 1.5) target = null; else { dx = ex / d; dy = ey / d; }
+  }
+  const len = Math.hypot(dx, dy);
+  m.moving = len > 0;
+  if (m.moving) {
+    const vx = dx / len * SPEED * dt, vy = dy / len * SPEED * dt;
+    let moved = false;
+    if (!blocked(m.x + vx, m.y)) { m.x += vx; moved = true; }
+    if (!blocked(m.x, m.y + vy)) { m.y += vy; moved = true; }
+    if (!moved) { target = null; m.moving = false; }
+  }
+  // 가까이 가면 예약해 둔 채집/공격
+  if (pendingGather != null) { const n = nodes[pendingGather]; if (n?.alive && dist(m, n) <= GATHER_RANGE) tryGather(n); }
+  if (pendingAttack != null) {
+    const mo = monsters.get(pendingAttack);
+    if (!mo?.alive) pendingAttack = null;
+    else { target = { x: mo.x, y: mo.y }; if (dist(m, mo) <= ATTACK_RANGE) tryAttack(mo); }
+  }
+  if (pendingNpc && nearNpc(pendingNpc)) { const n = nearNpc(pendingNpc); pendingNpc = null; target = null; openNpc(n); }
+  if (!$('shop').classList.contains('hidden') && !nearShop()) closeShop();
+  if (!$('quest').classList.contains('hidden') && !nearNpc('prof')) closeQuest();
+  // 출구
+  const def = mapDef(mapId);
+  def.exits.forEach((ex, i) => {
+    const inside = m.x >= ex.x - 2 && m.x <= ex.x + ex.w + 2 && m.y >= ex.y - 2 && m.y <= ex.y + ex.h + 2;
+    const b = def.bounds;
+    const edge = ex.edge === 'bottom' ? m.y >= b.y2 - 2 : ex.edge === 'left' ? m.x <= b.x1 + 2 : m.x >= b.x2 - 2;
+    if (inside && edge && now - lastWarp > 1200) { lastWarp = now; sendMsg({ t: 'warp', exit: i }); }
+  });
+  const key = `${Math.round(m.x)},${Math.round(m.y)},${m.moving}`;
+  if (ws?.readyState === 1 && key !== lastSentKey && now - lastSent > 90) {
+    sendMsg({ t: 'move', x: Math.round(m.x * 10) / 10, y: Math.round(m.y * 10) / 10, moving: m.moving });
+    lastSent = now; lastSentKey = key;
+  }
+}
+
+// ───────── 그리기 ─────────
+function wrap(text, maxW) {
+  const lines = []; let cur = '';
+  for (const ch of text) {
+    if (ctx.measureText(cur + ch).width > maxW && cur) { lines.push(cur); cur = ch; } else cur += ch;
+  }
+  if (cur) lines.push(cur);
+  return lines.slice(0, 4);
+}
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+function bar(cx, y, w, ratio, fill) {
+  ctx.fillStyle = '#1a1020'; ctx.fillRect(cx - w / 2 - 2, y - 2, w + 4, 9);
+  ctx.fillStyle = '#4a3a4a'; ctx.fillRect(cx - w / 2, y, w, 5);
+  ctx.fillStyle = fill; ctx.fillRect(cx - w / 2, y, w * Math.max(0, Math.min(1, ratio)), 5);
+}
+function drawTag(p, now) {
+  const cx = Math.round(p.x) * S, top = (Math.round(p.y) - ANCHOR_Y + 2) * S;
+  ctx.font = '13px Galmuri11, monospace'; ctx.textBaseline = 'middle';
+  const name = p.profile.name, w = ctx.measureText(name).width + 22;
+  ctx.fillStyle = p.id === myId ? 'rgba(60,40,10,0.85)' : 'rgba(20,24,48,0.85)';
+  roundRect(cx - w / 2, top - 20, w, 18, 8); ctx.fill();
+  ctx.strokeStyle = p.id === myId ? '#d9b25a' : '#6d6fa8'; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.fillStyle = DEPT[p.profile.dept].color; ctx.beginPath(); ctx.arc(cx - w / 2 + 9, top - 11, 3.5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.fillText(name, cx - w / 2 + 16, top - 10.5);
+  let above = top - 26;
+  if (p.gather) {
+    const k = (now - p.gather.t0) / p.gather.ms;
+    if (k >= 1.2) p.gather = null; else { bar(cx, above - 4, 54, k, '#8fe07a'); above -= 14; }
+  }
+  if (p.bubble && p.bubble.until > now) {
+    ctx.font = '14px Galmuri11, monospace';
+    const lines = wrap(p.bubble.text, 170);
+    const bw = Math.max(...lines.map(l => ctx.measureText(l).width)) + 20, bh = lines.length * 18 + 12;
+    const by = above - bh;
+    ctx.fillStyle = '#fffaf0'; roundRect(cx - bw / 2, by, bw, bh, 8); ctx.fill();
+    ctx.strokeStyle = '#2a1a14'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx - 6, by + bh - 1); ctx.lineTo(cx, by + bh + 7); ctx.lineTo(cx + 6, by + bh - 1); ctx.fillStyle = '#fffaf0'; ctx.fill();
+    ctx.beginPath(); ctx.moveTo(cx - 6, by + bh); ctx.lineTo(cx, by + bh + 7); ctx.lineTo(cx + 6, by + bh); ctx.stroke();
+    ctx.fillStyle = '#2a1a14';
+    lines.forEach((l, i) => ctx.fillText(l, cx - bw / 2 + 10, by + 15 + i * 18));
+  }
+}
+function shadowAt(x, y, rx) {
+  ctx.fillStyle = 'rgba(20,10,30,0.28)';
+  ctx.beginPath(); ctx.ellipse(x * S, (y + 0.5) * S, rx * S, 2.5 * S, 0, 0, Math.PI * 2); ctx.fill();
+}
+function draw(now) {
+  const L = layoutNow();
+  ctx.drawImage(L.bg, 0, 0);
+  // 꾸미기 중: 바닥 가구 발밑 표시
+  if (decor) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1;
+    L.objects.forEach(o => o.block && ctx.strokeRect(o.block.x * S, o.block.y * S, o.block.w * S, o.block.h * S));
+  }
+  const mine = me();
+  const list = [
+    ...L.objects.map(o => ({ z: o.z, kind: 'obj', o })),
+    ...nodes.map(n => ({ z: n.y, kind: 'node', n })),
+    ...[...monsters.values()].map(m => ({ z: m.y, kind: 'mon', m })),
+    ...[...players.values()].map(p => ({ z: p.y + 0.5, kind: 'player', p })),
+    ...npcsHere().map(n => ({ z: n.y, kind: 'npc', n })),
+  ].sort((a, b) => a.z - b.z);
+  for (const it of list) {
+    if (it.kind === 'obj') {
+      if (it.o.shadow) shadowAt(it.o.x + it.o.w / 2, it.o.z - 2, it.o.w / 2 - 3);
+      ctx.drawImage(it.o.img, it.o.x * S, it.o.y * S);
+      continue;
+    }
+    if (it.kind === 'npc') {
+      const n = it.n;
+      shadowAt(n.x, n.y, 9);
+      const bob = Math.floor(now / 600) % 2;
+      ctx.drawImage(NPC_IMG.get(n.id), (n.x - ANCHOR_X) * S, (n.y - ANCHOR_Y - bob) * S);
+      ctx.font = '13px Galmuri11, monospace'; ctx.textBaseline = 'middle';
+      const label = `${n.icon} ${n.name}`, w = ctx.measureText(label).width + 14, tx = n.x * S, ty = (n.y - ANCHOR_Y) * S - 6;
+      ctx.fillStyle = 'rgba(90,50,10,0.9)'; roundRect(tx - w / 2, ty - 10, w, 18, 8); ctx.fill();
+      ctx.strokeStyle = '#ffd25a'; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.fillStyle = '#ffe8a0'; ctx.fillText(label, tx - w / 2 + 7, ty - 1);
+      if (n.id === 'prof' && questReady()) {
+        ctx.font = 'bold 22px Galmuri11, monospace'; ctx.fillStyle = '#ffd25a'; ctx.strokeStyle = '#3a2418'; ctx.lineWidth = 4;
+        const by = ty - 30 - Math.abs(Math.sin(now / 250)) * 6; ctx.strokeText('!', tx - 4, by); ctx.fillText('!', tx - 4, by);
+        ctx.font = '13px Galmuri11, monospace';
+      }
+      if (nearNpc(n.id)) {
+        const t = n.id === 'shop' ? 'E 상점 열기' : 'E 과제 보고', ww = ctx.measureText(t).width + 12, yy = ty - 24;
+        ctx.fillStyle = 'rgba(30,60,20,0.85)'; roundRect(tx - ww / 2, yy - 9, ww, 18, 6); ctx.fill();
+        ctx.fillStyle = '#e8ffd8'; ctx.fillText(t, tx - ww / 2 + 6, yy);
+      }
+      continue;
+    }
+    if (it.kind === 'node') {
+      const n = it.n, c = NODE_CANVAS[n.kind];
+      ctx.drawImage(n.alive ? c.on : c.off, Math.round(n.x - c.w / 2) * S, Math.round(n.y - c.h + 1) * S);
+      if (n.alive && mine && dist(mine, n) <= GATHER_RANGE) {
+        ctx.font = '12px Galmuri11, monospace'; ctx.textBaseline = 'middle';
+        const t = 'E 채집', w = ctx.measureText(t).width + 12, x = n.x * S, y = (n.y - c.h - 4) * S;
+        ctx.fillStyle = 'rgba(30,60,20,0.85)'; roundRect(x - w / 2, y - 9, w, 18, 6); ctx.fill();
+        ctx.fillStyle = '#e8ffd8'; ctx.fillText(t, x - w / 2 + 6, y);
+      }
+      continue;
+    }
+    if (it.kind === 'mon') {
+      const m = it.m, c = MON_CANVAS[m.kind];
+      const px = Math.round(m.x), py = Math.round(m.y);
+      shadowAt(px, py, c.w / 2 - 2);
+      const hop = m.moving ? Math.round(Math.abs(Math.sin(now / 160 + m.id)) * 3) : 0;
+      const shake = m.hitUntil > now ? (Math.floor(now / 40) % 2 ? 1 : -1) : 0;
+      ctx.globalAlpha = m.alive ? 1 : 0.4;
+      ctx.drawImage(c.img, (px - Math.floor(c.w / 2) + shake) * S, (py - c.h + 1 - hop) * S);
+      ctx.globalAlpha = 1;
+      if (m.alive && (m.hp < m.maxHp || (mine && dist(mine, m) <= ATTACK_RANGE))) bar(px * S, (py - c.h - 4) * S, 48, m.hp / m.maxHp, '#ff6b6b');
+      continue;
+    }
+    const p = it.p, px = Math.round(p.x), py = Math.round(p.y);
+    shadowAt(px, py, 9);
+    const bounce = p.moving && Math.floor(now / 140) % 2 ? 1 : 0;
+    if (p.hurtUntil > now && Math.floor(now / 60) % 2) ctx.globalAlpha = 0.5;
+    ctx.drawImage(p.img, (px - ANCHOR_X) * S, (py - ANCHOR_Y - bounce) * S);
+    ctx.globalAlpha = 1;
+  }
+  // 출구 표시
+  ctx.font = '12px Galmuri11, monospace'; ctx.textBaseline = 'middle';
+  mapDef(mapId).exits.forEach(ex => {
+    const t = ex.label, w = ctx.measureText(t).width + 12;
+    const x = (ex.edge === 'bottom' ? ex.x + ex.w / 2 : ex.edge === 'left' ? 30 : ex.x - 20) * S;
+    const y = (ex.edge === 'right' ? ex.y + ex.h / 2 : ex.y - 6) * S;
+    ctx.fillStyle = 'rgba(20,24,48,0.75)'; roundRect(x - w / 2, y - 9, w, 18, 6); ctx.fill();
+    ctx.fillStyle = '#ffe8a0'; ctx.fillText(t, x - w / 2 + 6, y);
+  });
+  // 마법 탄
+  for (let i = bolts.length - 1; i >= 0; i--) {
+    const b = bolts[i], to = monsters.get(b.to);
+    const k = (now - b.t0) / b.dur;
+    if (!to || k >= 1) {
+      if (to) { to.hitUntil = now + 220; float(to.x, to.y - 22, `${b.dmg}`, '#ffffff', 900); }
+      bolts.splice(i, 1); continue;
+    }
+    const x = b.x0 + (to.x - b.x0) * k, y = b.y0 + (to.y - 8 - b.y0) * k;
+    ctx.fillStyle = b.color; ctx.globalAlpha = 0.35; ctx.beginPath(); ctx.arc(x * S, y * S, 9, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 1; ctx.fillRect(x * S - 4, y * S - 4, 8, 8);
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(x * S - 2, y * S - 2, 4, 4);
+  }
+  // 처치 연기
+  for (let i = puffs.length - 1; i >= 0; i--) {
+    const f = puffs[i], k = (now - f.t0) / 600;
+    if (k >= 1) { puffs.splice(i, 1); continue; }
+    ctx.globalAlpha = 1 - k; ctx.fillStyle = f.color;
+    ctx.fillRect((f.x + f.vx * k * 0.6) * S, (f.y + f.vy * k * 0.6) * S, 6, 6);
+    ctx.globalAlpha = 1;
+  }
+  [...players.values()].sort((a, b) => a.y - b.y).forEach(p => drawTag(p, now));
+  // 떠오르는 글자
+  ctx.font = 'bold 15px Galmuri11, monospace'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+  for (let i = floats.length - 1; i >= 0; i--) {
+    const f = floats[i], k = (now - f.t0) / f.ms;
+    if (k >= 1) { floats.splice(i, 1); continue; }
+    const x = f.x * S, y = (f.y - k * 10) * S;
+    ctx.globalAlpha = Math.min(1, (1 - k) * 2);
+    ctx.lineWidth = 4; ctx.strokeStyle = '#1a1020'; ctx.strokeText(f.text, x, y);
+    ctx.fillStyle = f.color; ctx.fillText(f.text, x, y);
+    ctx.globalAlpha = 1;
+  }
+  ctx.textAlign = 'left';
+  // 놓을 가구 미리보기
+  if (decor && ghost && hover) {
+    const f = FURNITURE[ghost.kind], g = furn(ghost.kind, room.dept);
+    ctx.globalAlpha = 0.6; ctx.drawImage(g.img, ghost.x * S, ghost.y * S); ctx.globalAlpha = 1;
+    const box = f.layer === 'floor' ? footRect(ghost.kind, ghost.x, ghost.y) : { x: ghost.x, y: ghost.y, w: f.w, h: f.h };
+    ctx.strokeStyle = ghost.ok ? '#7dff8a' : '#ff5a6a'; ctx.lineWidth = 3;
+    ctx.strokeRect(box.x * S, box.y * S, box.w * S, box.h * S);
+  }
+  if (target && !pendingAttack) {
+    ctx.strokeStyle = 'rgba(255,240,180,0.8)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(target.x * S, target.y * S, 10, 4, 0, 0, Math.PI * 2); ctx.stroke();
+  }
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  stepMe(dt, now);
+  const k = Math.min(1, dt * 10);
+  players.forEach(p => { if (p.id !== myId) { p.x += (p.tx - p.x) * k; p.y += (p.ty - p.y) * k; } });
+  monsters.forEach(m => { m.x += (m.tx - m.x) * k; m.y += (m.ty - m.y) * k; });
+  $('hud-clock').textContent = hhmm(Date.now());
+  draw(now);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);

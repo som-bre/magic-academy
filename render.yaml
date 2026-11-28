@@ -1,0 +1,15 @@
+# Render 설정 (Blueprint). 저장 파일을 지키려면 디스크가 붙는 유료 Starter 플랜이 필요하다.
+services:
+  - type: web
+    name: lumengard
+    runtime: docker
+    plan: starter
+    region: singapore
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATA_DIR
+        value: /data
+    disk:
+      name: lumengard-data
+      mountPath: /data
+      sizeGB: 1
