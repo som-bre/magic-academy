@@ -30,7 +30,7 @@ const server = http.createServer(async (req, res) => {
   let path;
   try { path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname).replace(/^\/+/, ''); }
   catch { res.writeHead(400); res.end('bad request'); return; }
-  if (path === 'healthz') { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end('ok'); return; }
+  if (path === 'healthz') { res.writeHead(200, { 'Content-Type': 'text/plain' }); res.end(`ok ${store.kind === 'Postgres' ? 'postgres' : 'file'}`); return; }
   if (path === '') path = 'index.html';
   const allowed = PUBLIC.has(path) || (path.startsWith('art/') && path.endsWith('.js'));
   const file = normalize(join(ROOT, path));
@@ -664,6 +664,16 @@ wss.on('connection', (ws, req) => {
       authOk(acct);
       return;
     }
+    if (m.t === 'deleteAccount') {
+      // 탈퇴: 비밀번호를 한 번 더 확인하고 계정, 캐릭터, 로그인 세션을 모두 지운다
+      const hash = await hashPass(String(m.pass ?? ''), user.salt);
+      if (!timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(user.hash, 'hex'))) { failIp(ip); send(ws, { t: 'authFail', why: '비밀번호가 맞지 않아요.' }); return; }
+      for (const t of user.chars) { for (const o of players.values()) if (o.token === t) o.ws.close(); if (saves[t]) { byRid.delete(saves[t].rid); delete saves[t]; } }
+      for (const [k, v] of Object.entries(accounts.sessions)) if (v.user === acct) delete accounts.sessions[k];
+      delete accounts.users[acct]; acct = null; markDirty();
+      send(ws, { t: 'loggedOut', deleted: true });
+      return;
+    }
     if (m.t === 'charDelete') {
       const token = user.chars.find(t => saves[t]?.rid === String(m.rid));
       if (!token) return;
@@ -676,7 +686,7 @@ wss.on('connection', (ws, req) => {
   ws.on('message', raw => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
-    if (!me && ['auth', 'logout', 'charCreate', 'charDelete'].includes(m.t)) { account(m); return; }
+    if (!me && ['auth', 'logout', 'charCreate', 'charDelete', 'deleteAccount'].includes(m.t)) { account(m); return; }
     if (m.t === 'play' && !me) {
       if (!acct) { send(ws, { t: 'authFail', why: '먼저 로그인해 주세요.' }); return; }
       const token = accounts.users[acct]?.chars.find(t => saves[t]?.rid === String(m.rid));

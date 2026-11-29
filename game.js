@@ -96,6 +96,10 @@ $('logout').addEventListener('click', () => {
   sendMsg({ t: 'logout', session: store.session() });
   store.setSession(null); account = null; setAuthMode('login'); showScreen('auth');
 });
+$('quit').addEventListener('click', () => {
+  const pass = prompt('계정과 모든 캐릭터를 지워요. 되돌릴 수 없어요. 계속하려면 비밀번호를 입력해 주세요.');
+  if (pass) sendMsg({ t: 'deleteAccount', pass });
+});
 function renderSelect() {
   $('sel-title').textContent = `${account.user} 님의 캐릭터`;
   $('sel-sub').textContent = `캐릭터 ${account.chars.length}/${account.max}`;
@@ -553,7 +557,10 @@ function connect() {
         if (!$('select').classList.contains('hidden') || !$('create').classList.contains('hidden')) alert(m.why);
         break;
       case 'charMade': play(m.rid); break;
-      case 'loggedOut': break;
+      case 'loggedOut':
+        store.setSession(null); account = null; setAuthMode('login'); showScreen('auth');
+        if (m.deleted) $('a-err').textContent = '계정과 캐릭터를 모두 지웠어요.';
+        break;
       case 'welcome': myId = m.id; myStats.rid = m.rid; startGame(); break;
       case 'map': enterMap(m); break;
       case 'join': addPlayer(m.player); break;
