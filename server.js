@@ -13,6 +13,7 @@ import {
   FURNITURE, STARTER_ROOM, STARTER_FURN, canPlace, mapDef, SHOP, SHOP_RANGE, NPCS,
   QUESTS_MAIN, QUESTS_DAILY, DAILY_COUNT, NPC_RANGE,
 } from './art/maps.js';
+import { zoneAt } from './art/world.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const PORT = Number(process.env.PORT) || 4300;
@@ -99,21 +100,25 @@ for (const [id, m] of Object.entries(MAPS)) {
   if (id === 'room') continue;
   world[id] = {
     nodes: (m.nodes || []).map((n, i) => ({ id: i, kind: n.kind, x: n.x, y: n.y, alive: true, respawnAt: 0 })),
-    monsters: (m.monsters || []).map((kind, i) => spawnMonster(id, { id: i, kind })),
+    monsters: (m.monsters || []).map((sp, i) => spawnMonster(id, { id: i, kind: sp.kind, zone: sp.zone, lv: sp.lv || 1 })),
   };
 }
-function randomSpot(mapId) {
-  const a = MAPS[mapId].monsterArea;
+function randomSpot(mapId, a) {
   for (let i = 0; i < 50; i++) {
     const x = rand(a.x1, a.x2), y = rand(a.y1, a.y2);
     if (!blockedOn(mapId, x, y, 8)) return { x, y };
   }
   return { x: (a.x1 + a.x2) / 2, y: (a.y1 + a.y2) / 2 };
 }
+// 지역 레벨에 따라 몬스터가 세진다
+function monHp(def, lv) { return Math.round(def.hp * (1 + 0.5 * (lv - 1))); }
+function monDmg(def, lv) { return def.dmg + (lv - 1); }
+function monExp(def, lv) { return Math.round(def.exp * (1 + 0.45 * (lv - 1))); }
+function monGold(def, lv) { return [Math.round(def.gold[0] * (1 + 0.3 * (lv - 1))), Math.round(def.gold[1] * (1 + 0.3 * (lv - 1)))]; }
 function spawnMonster(mapId, m) {
   const def = MONSTERS[m.kind];
-  return Object.assign(m, randomSpot(mapId), {
-    hp: def.hp, maxHp: def.hp, alive: true, respawnAt: 0, target: null,
+  return Object.assign(m, randomSpot(mapId, m.zone), {
+    hp: monHp(def, m.lv), maxHp: monHp(def, m.lv), alive: true, respawnAt: 0, target: null,
     vx: 0, vy: 0, nextThink: Date.now() + rand(500, 2000), nextHit: 0, moving: false,
   });
 }
@@ -159,7 +164,7 @@ function snapshot(p) {
     t: 'map', map: p.map, me: { x: p.x, y: p.y }, room,
     players: [...players.values()].filter(o => o.map === p.map).map(pub),
     nodes: w ? w.nodes.map(n => ({ id: n.id, kind: n.kind, x: n.x, y: n.y, alive: n.alive })) : [],
-    monsters: w ? w.monsters.map(m => ({ id: m.id, kind: m.kind, x: m.x, y: m.y, hp: m.hp, maxHp: m.maxHp, alive: m.alive })) : [],
+    monsters: w ? w.monsters.map(m => ({ id: m.id, kind: m.kind, lv: m.lv, x: m.x, y: m.y, hp: m.hp, maxHp: m.maxHp, alive: m.alive })) : [],
   };
 }
 function moveTo(p, mapId, at) {
@@ -181,6 +186,118 @@ function give(p, drops) {
   markDirty();
   return got;
 }
+function attack(me, mon, now) {
+  if (!mon || !mon.alive || now < me.nextAttack || dist(me, mon) > ATTACK_RANGE) return false;
+  const save = me.save;
+  me.nextAttack = now + ATTACK_COOLDOWN;
+  const dmg = 2 + save.level + randi(0, 2);
+  mon.hp -= dmg;
+  mon.target = me.id;
+  toMap(me.map, { t: 'bolt', from: me.id, to: mon.id, dmg, color: DEPT[me.profile.dept].color });
+  if (mon.hp <= 0) {
+    const def = MONSTERS[mon.kind];
+    mon.alive = false; mon.hp = 0; mon.respawnAt = now + def.respawn * 1000; mon.target = null;
+    const [g0, g1] = monGold(def, mon.lv), exp = monExp(def, mon.lv);
+    const gold = randi(g0, g1);
+    save.gold += gold;
+    const got = give(me, def.drops);
+    addExp(me, exp);
+    questEvent(me, 'kill', mon.kind);
+    toMap(me.map, { t: 'kill', id: mon.id, by: me.id });
+    send(me.ws, { t: 'loot', items: got, gold, exp, from: def.name });
+    sync(me);
+  }
+  return true;
+}
+
+// ── 자동 사냥 (방치): 켠 자리 근처에서 서버가 대신 싸우고 채집한다 ──
+const AUTO_RADIUS = 200, AUTO_SPEED = 72;
+function startAuto(p) {
+  p.auto = { ax: p.x, ay: p.y, target: null, black: new Map(), lastX: p.x, lastY: p.y, checkAt: Date.now() + 1500, potionAt: 0 };
+  p.gathering = null;
+  send(p.ws, { t: 'auto', on: true });
+}
+function stopAuto(p, why) {
+  if (!p.auto) return;
+  p.auto = null; p.moving = false;
+  send(p.ws, { t: 'auto', on: false, why });
+}
+function autoStep(p, now) {
+  const A = p.auto, w = world[p.map];
+  if (!w) return stopAuto(p);
+  // 체력이 낮으면 물약
+  if (p.hp < p.maxHp * 0.4 && now > A.potionAt) {
+    const item = p.save.inv.potion > 0 ? 'potion' : p.save.inv.bigPotion > 0 ? 'bigPotion' : null;
+    if (item) {
+      A.potionAt = now + 1500;
+      p.save.inv[item]--; const before = p.hp; p.hp = Math.min(p.maxHp, p.hp + ITEMS[item].heal); markDirty();
+      toMap(p.map, { t: 'fx', kind: 'heal', id: p.id, amount: p.hp - before }); sync(p);
+    }
+  }
+  if (p.gathering) { p.moving = false; return; }
+  for (const [k, until] of A.black) if (until < now) A.black.delete(k);
+  const near = o => Math.hypot(o.x - A.ax, o.y - A.ay) <= AUTO_RADIUS;
+  let t = A.target;
+  if (t && (!t.ref.alive || !near(t.ref) || A.black.has(t.key))) t = A.target = null;
+  if (!t) {
+    const mons = w.monsters.filter(m => m.alive && near(m) && !A.black.has('m' + m.id)).sort((a, b) => dist(p, a) - dist(p, b));
+    const nodes = w.nodes.filter(n => n.alive && near(n) && !A.black.has('n' + n.id)).sort((a, b) => dist(p, a) - dist(p, b));
+    if (mons[0]) t = { kind: 'mon', ref: mons[0], key: 'm' + mons[0].id };
+    else if (nodes[0]) t = { kind: 'node', ref: nodes[0], key: 'n' + nodes[0].id };
+    A.target = t;
+    if (t) A.checkAt = now + 2000;
+  }
+  const goal = t ? { x: t.ref.x, y: t.ref.y + (t.kind === 'node' ? 8 : 0) } : { x: A.ax, y: A.ay };
+  const reach = t ? (t.kind === 'mon' ? ATTACK_RANGE * 0.6 : GATHER_RANGE - 6) : 12;
+  const d = Math.hypot(goal.x - p.x, goal.y - p.y);
+  if (d > reach) {
+    const step = AUTO_SPEED * DT, vx = (goal.x - p.x) / d * step, vy = (goal.y - p.y) / d * step;
+    let moved = false;
+    if (!blockedOn(p.map, p.x + vx, p.y)) { p.x += vx; moved = true; }
+    if (!blockedOn(p.map, p.x, p.y + vy)) { p.y += vy; moved = true; }
+    p.moving = moved;
+    // 막혀서 못 가면 그 대상은 잠시 건너뛴다
+    if (now > A.checkAt) {
+      if (t && Math.hypot(p.x - A.lastX, p.y - A.lastY) < 6) { A.black.set(t.key, now + 8000); A.target = null; }
+      A.lastX = p.x; A.lastY = p.y; A.checkAt = now + 1500;
+    }
+    return;
+  }
+  p.moving = false;
+  if (!t) return;
+  if (t.kind === 'mon') attack(p, t.ref, now);
+  else if (dist(p, t.ref) <= GATHER_RANGE + 4) {
+    p.gathering = { node: t.ref, until: now + GATHER_MS };
+    toMap(p.map, { t: 'fx', kind: 'gather', id: p.id, node: t.ref.id, ms: GATHER_MS });
+    A.target = null;
+  }
+}
+
+// ── 방치 보상: 자동 사냥을 켠 채 나가면, 돌아왔을 때 그동안 잡은 만큼 받는다 ──
+const IDLE_MAX_MIN = 8 * 60, IDLE_KILLS_PER_MIN = 0.5;
+function idleReward(p) {
+  const idle = p.save.idle;
+  delete p.save.idle;
+  if (!idle) return;
+  const minutes = Math.min(IDLE_MAX_MIN, Math.floor((Date.now() - idle.since) / 60000));
+  if (minutes < 1) return;
+  const spawns = (MAPS[idle.map]?.monsters || []).filter(s => idle.x >= s.zone.x1 - 80 && idle.x <= s.zone.x2 + 80 && idle.y >= s.zone.y1 - 80 && idle.y <= s.zone.y2 + 80);
+  if (!spawns.length) return;
+  const kills = Math.floor(minutes * IDLE_KILLS_PER_MIN);
+  if (kills < 1) return;
+  let gold = 0, exp = 0;
+  const items = {};
+  for (let i = 0; i < kills; i++) {
+    const sp = spawns[randi(0, spawns.length - 1)], def = MONSTERS[sp.kind];
+    const [g0, g1] = monGold(def, sp.lv || 1);
+    gold += randi(g0, g1); exp += monExp(def, sp.lv || 1);
+    for (const [item, min, max, chance] of def.drops) if (Math.random() <= chance) items[item] = (items[item] || 0) + randi(min, max);
+  }
+  grant(p, { gold, exp, items });
+  send(p.ws, { t: 'idle', minutes, kills, gold, exp, items, where: idle.zone || MAPS[idle.map].name });
+  sync(p);
+}
+
 function addExp(p, n) {
   const s = p.save;
   s.exp += n;
@@ -285,6 +402,7 @@ wss.on('connection', ws => {
       const s = MAPS.dorm.spawn;
       moveTo(me, 'dorm', { x: s.x + rand(-15, 15), y: s.y + rand(-6, 6) });
       toAll({ t: 'system', text: `${me.profile.name} 님이 들어왔어요.` });
+      idleReward(me);
       return;
     }
     if (!me) return;
@@ -293,16 +411,18 @@ wss.on('connection', ws => {
     const save = me.save;
 
     if (m.t === 'move') {
+      if (me.auto) return; // 자동 사냥 중에는 서버가 움직인다
       const b = map.bounds;
       me.x = Math.max(b.x1, Math.min(b.x2, Number(m.x) || me.x));
       me.y = Math.max(b.y1, Math.min(b.y2, Number(m.y) || me.y));
       me.moving = !!m.moving;
     } else if (m.t === 'warp') {
       const ex = map.exits[m.exit | 0];
-      if (!ex || now - me.warpAt < 800) return;
+      if (!ex || !ex.to || now - me.warpAt < 800) return;
       const pad = 10;
       if (me.x < ex.x - pad || me.x > ex.x + ex.w + pad || me.y < ex.y - pad || me.y > ex.y + ex.h + pad) return;
       me.warpAt = now;
+      stopAuto(me);
       moveTo(me, ex.to === 'myroom' ? 'room:' + save.rid : ex.to, ex.arrive);
     } else if (m.t === 'visit') {
       // 다른 학생 방 (또는 내 방) 으로 바로 가기
@@ -397,29 +517,15 @@ wss.on('connection', ws => {
       const w = world[me.map];
       const node = w?.nodes[m.id | 0];
       if (!node || !node.alive || me.gathering || dist(me, node) > GATHER_RANGE + 4) return;
+      if (me.auto) return;
       me.gathering = { node, until: now + GATHER_MS };
       toMap(me.map, { t: 'fx', kind: 'gather', id: me.id, node: node.id, ms: GATHER_MS });
     } else if (m.t === 'attack') {
-      const w = world[me.map];
-      const mon = w?.monsters[m.id | 0];
-      if (!mon || !mon.alive || now < me.nextAttack || dist(me, mon) > ATTACK_RANGE) return;
-      me.nextAttack = now + ATTACK_COOLDOWN;
-      const dmg = 2 + save.level + randi(0, 2);
-      mon.hp -= dmg;
-      mon.target = me.id;
-      toMap(me.map, { t: 'bolt', from: me.id, to: mon.id, dmg, color: DEPT[me.profile.dept].color });
-      if (mon.hp <= 0) {
-        const def = MONSTERS[mon.kind];
-        mon.alive = false; mon.hp = 0; mon.respawnAt = now + def.respawn * 1000; mon.target = null;
-        const gold = randi(def.gold[0], def.gold[1]);
-        save.gold += gold;
-        const got = give(me, def.drops);
-        addExp(me, def.exp);
-        questEvent(me, 'kill', mon.kind);
-        toMap(me.map, { t: 'kill', id: mon.id, by: me.id });
-        send(ws, { t: 'loot', items: got, gold, exp: def.exp, from: def.name });
-        sync(me);
-      }
+      if (me.auto) return;
+      attack(me, world[me.map]?.monsters[m.id | 0], now);
+    } else if (m.t === 'auto') {
+      if (m.on && !mapDef(me.map).safe) startAuto(me);
+      else stopAuto(me);
     } else if (m.t === 'chat') {
       const text = String(m.text ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120);
       if (!text || now - me.lastChat < 600) return;
@@ -429,6 +535,11 @@ wss.on('connection', ws => {
   });
   ws.on('close', () => {
     if (!me || players.get(me.id) !== me) return;
+    if (me.auto) {
+      const z = zoneAt(MAPS[me.map] || {}, me.auto.ax, me.auto.ay);
+      me.save.idle = { since: Date.now(), map: me.map, x: me.auto.ax, y: me.auto.ay, zone: z?.name };
+      markDirty();
+    }
     players.delete(me.id);
     toMap(me.map, { t: 'leave', id: me.id });
     toAll({ t: 'system', text: `${me.profile.name} 님이 나갔어요.` });
@@ -439,6 +550,7 @@ wss.on('connection', ws => {
 const DT = 0.1;
 setInterval(() => {
   const now = Date.now();
+  for (const p of players.values()) if (p.auto) autoStep(p, now);
   for (const p of players.values()) {
     const g = p.gathering;
     if (!g || now < g.until) continue;
@@ -455,11 +567,13 @@ setInterval(() => {
   }
   for (const [mapId, w] of Object.entries(world)) {
     for (const n of w.nodes) if (!n.alive && now >= n.respawnAt) { n.alive = true; toMap(mapId, { t: 'node', id: n.id, alive: true }); }
+    const busy = [...players.values()].some(p => p.map === mapId);
     for (const mon of w.monsters) {
       if (!mon.alive) {
-        if (now >= mon.respawnAt) { spawnMonster(mapId, mon); toMap(mapId, { t: 'spawn', monster: { id: mon.id, kind: mon.kind, x: mon.x, y: mon.y, hp: mon.hp, maxHp: mon.maxHp, alive: true } }); }
+        if (now >= mon.respawnAt) { spawnMonster(mapId, mon); toMap(mapId, { t: 'spawn', monster: { id: mon.id, kind: mon.kind, lv: mon.lv, x: mon.x, y: mon.y, hp: mon.hp, maxHp: mon.maxHp, alive: true } }); }
         continue;
       }
+      if (!busy) continue;
       const def = MONSTERS[mon.kind];
       const tgt = mon.target && players.get(mon.target);
       if (tgt && tgt.map === mapId) {
@@ -470,10 +584,12 @@ setInterval(() => {
           mon.vx = mon.vy = 0;
           if (now >= mon.nextHit) {
             mon.nextHit = now + 1100;
-            tgt.hp -= def.dmg;
-            toMap(mapId, { t: 'fx', kind: 'hurt', id: tgt.id, dmg: def.dmg });
+            const dmg = monDmg(def, mon.lv);
+            tgt.hp -= dmg;
+            toMap(mapId, { t: 'fx', kind: 'hurt', id: tgt.id, dmg });
             if (tgt.hp <= 0) {
               tgt.hp = tgt.maxHp; mon.target = null;
+              stopAuto(tgt, 'faint');
               send(tgt.ws, { t: 'system', text: '기절해서 기숙사로 옮겨졌어요. 체력이 회복됐어요.' });
               moveTo(tgt, 'dorm', MAPS.dorm.spawn);
             } else sync(tgt);
@@ -487,8 +603,8 @@ setInterval(() => {
         }
       }
       const nx = mon.x + mon.vx * DT, ny = mon.y + mon.vy * DT;
-      const a = MAPS[mapId].monsterArea;
-      const inArea = (x, y) => x >= a.x1 - 30 && x <= a.x2 && y >= a.y1 && y <= a.y2;
+      const a = mon.zone, leash = mon.target ? 60 : 0;
+      const inArea = (x, y) => x >= a.x1 - leash && x <= a.x2 + leash && y >= a.y1 - leash && y <= a.y2 + leash;
       if (!blockedOn(mapId, nx, mon.y, 7) && inArea(nx, mon.y)) mon.x = nx; else mon.vx = -mon.vx;
       if (!blockedOn(mapId, mon.x, ny, 7) && inArea(mon.x, ny)) mon.y = ny; else mon.vy = -mon.vy;
       mon.moving = Math.abs(mon.vx) + Math.abs(mon.vy) > 1;
@@ -498,11 +614,16 @@ setInterval(() => {
   const groups = new Map();
   for (const p of players.values()) { if (!groups.has(p.map)) groups.set(p.map, []); groups.get(p.map).push(p); }
   for (const [mapId, ps] of groups) {
-    toMap(mapId, {
-      t: 'state', online: players.size,
-      players: ps.map(p => ({ id: p.id, x: p.x, y: p.y, moving: p.moving })),
-      monsters: (world[mapId]?.monsters || []).filter(m => m.alive).map(m => ({ id: m.id, x: Math.round(m.x * 10) / 10, y: Math.round(m.y * 10) / 10, hp: m.hp, moving: m.moving })),
-    });
+    const pl = ps.map(p => ({ id: p.id, x: p.x, y: p.y, moving: p.moving }));
+    const mons = (world[mapId]?.monsters || []).filter(m => m.alive);
+    // 몬스터는 각자 화면 근처에 있는 것만 보낸다 (큰 맵)
+    for (const p of ps) {
+      send(p.ws, {
+        t: 'state', online: players.size, players: pl,
+        monsters: mons.filter(m => Math.abs(m.x - p.x) < 260 && Math.abs(m.y - p.y) < 200)
+          .map(m => ({ id: m.id, x: Math.round(m.x * 10) / 10, y: Math.round(m.y * 10) / 10, hp: m.hp, moving: m.moving })),
+      });
+    }
   }
 }, DT * 1000);
 

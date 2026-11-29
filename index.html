@@ -103,6 +103,9 @@
   .dbtns button { font-size:11px; padding:2px 6px; background:#3b6fd8; color:#fff; border:2px solid #1e3a80; }
   .dbtns button:last-child { background:#4cae64; border-color:#2a7a3a; }
   .dbtns button:disabled { background:#cfc5b0; border-color:#b0a690; color:#fff8; cursor:default; }
+  .btns button.on { background:#3a6a2a; color:#e8ffd8; border-color:#7dff8a; }
+  .pop.idle { left:50%; top:30%; transform:translate(-50%, 0); width:min(320px, 86%); }
+  .idle-body { padding:10px 12px 14px; line-height:1.7; font-size:14px; }
   .pop.visit { position:absolute; left:10px; top:10px; width:min(260px, 80%); background:var(--paper); color:var(--paper-ink); border:4px solid #5a3a28; box-shadow:4px 4px 0 #0b0f1c; z-index:2; }
   .vlist { display:flex; flex-direction:column; gap:4px; padding:8px; max-height:300px; overflow-y:auto; }
   .vrow { display:flex; align-items:center; gap:8px; text-align:left; background:#fffaf0; border:2px solid #c9b28a; padding:6px 8px; font-size:13px; color:var(--paper-ink); }
@@ -161,7 +164,7 @@
     </div>
     <div>접속 <b id="hud-online">1</b>명</div>
     <div>🪙 <b id="gold">0</b> G</div>
-    <div class="btns"><button id="bag-btn">가방 (I)</button><button id="visit-btn">방 놀러가기</button><button id="decor-btn" class="hidden">🪑 방 꾸미기</button><button id="edit">캐릭터 바꾸기</button></div>
+    <div class="btns"><button id="auto-btn" class="hidden">⚔ 자동 사냥 (T)</button><button id="bag-btn">가방 (I)</button><button id="visit-btn">방 놀러가기</button><button id="decor-btn" class="hidden">🪑 방 꾸미기</button><button id="edit">캐릭터 바꾸기</button></div>
   </div>
   <div class="main">
   <div>
@@ -180,6 +183,10 @@
       <div class="bag-head"><b>🛍 행상인 모모의 상점</b><button id="shop-close">닫기 ✕</button></div>
       <div class="stabs"><button class="tab on" data-tab="buy">사기</button><button class="tab" data-tab="sell">팔기</button><span>🪙 <b id="shop-gold">0</b> G</span></div>
       <div class="dlist slist" id="shop-list"></div>
+    </div>
+    <div class="pop visit idle hidden" id="idle">
+      <div class="bag-head"><b>🌙 다녀오셨어요!</b><button id="idle-close">확인 ✕</button></div>
+      <div class="idle-body" id="idle-body"></div>
     </div>
     <div class="bag hidden" id="bag">
       <div class="bag-head"><b>가방</b><button id="bag-close">닫기 ✕</button></div>

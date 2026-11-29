@@ -1,15 +1,17 @@
 // 루멘가드 클라이언트: 캐릭터 만들기 → 접속 → 기숙사·별빛 숲에서 걷기, 채팅, 채집, 사냥
 import { student, STYLES, HAIR, EYE, SKIN, DEPT } from './art/characters.js';
 import { roomLayout, roomBackground, ROOM_W, ROOM_H } from './art/room.js';
-import { forestLayout, NODE_SPRITES, doormat } from './art/forest.js';
+import { NODE_SPRITES, doormat } from './art/forest.js';
 import * as F from './art/furniture.js';
 import { MAPS, ITEMS, MONSTERS, GATHER_RANGE, ATTACK_RANGE, blockedOn, mapDef, FURNITURE, canPlace, footRect, SHOP, SHOP_RANGE, NPCS, NPC_RANGE } from './art/maps.js';
 import { SERVER_URL } from './config.js';
+import { OBJ, zoneAt } from './art/world.js';
+import { renderGround, objSprite, objKey, TILE_COLOR } from './art/worldart.js';
 const { icon, slime, shroomling } = F;
 
 const S = 3;                        // 화면 배율
 const ANCHOR_X = 18, ANCHOR_Y = 35; // 캐릭터 스프라이트에서 발 위치
-const SPEED = 55;                   // px/초
+const SPEED = 72;                   // px/초
 const $ = id => document.getElementById(id);
 
 const HAIR_KO = { indigo: '남보라', brown: '갈색', black: '흑발', blonde: '금발', silver: '은발', pink: '분홍', red: '빨강', mint: '민트', violet: '보라' };
@@ -83,7 +85,43 @@ function prepLayout({ bg, objects }) {
 }
 const dormRaw = roomLayout();
 dormRaw.bg.blit(doormat(), 110, 175);
-const LAYOUTS = { dorm: prepLayout(dormRaw), forest: prepLayout(forestLayout()) };
+const LAYOUTS = { dorm: prepLayout(dormRaw) };
+// 큰 바깥 맵: 땅은 1배 크기 그림 한 장, 나무·건물은 배율을 입힌 스프라이트를 화면에 보이는 것만 그린다
+const objCache = new Map();
+function objImg(k, v) {
+  const key = objKey(k, v);
+  if (!objCache.has(key)) objCache.set(key, objSprite(k, v).canvas(S));
+  return objCache.get(key);
+}
+function bigLayout(id) {
+  const m = MAPS[id];
+  const objects = m.objs.map(o => ({ x: o.x, y: o.y, k: o.k, v: o.v, w: OBJ[o.k].w, h: OBJ[o.k].h, z: o.y + OBJ[o.k].h - 2, data: o.data }));
+  const mini = document.createElement('canvas'); mini.width = m.tw; mini.height = m.th;
+  const mc = mini.getContext('2d');
+  for (let y = 0; y < m.th; y++) for (let x = 0; x < m.tw; x++) { mc.fillStyle = TILE_COLOR[m.tiles[y * m.tw + x]]; mc.fillRect(x, y, 1, 1); }
+  m.objs.filter(o => OBJ[o.k].w > 60).forEach(o => { mc.fillStyle = '#e3dac8'; mc.fillRect(Math.round(o.x / 16), Math.round((o.y + OBJ[o.k].h * 0.5) / 16), Math.round(OBJ[o.k].w / 16), Math.round(OBJ[o.k].h * 0.45 / 16)); });
+  return { big: true, ground: renderGround(m), objects, mini, w: m.w, h: m.h };
+}
+function layoutFor(id) {
+  if (!LAYOUTS[id] && MAPS[id]?.tiles) LAYOUTS[id] = bigLayout(id);
+  return LAYOUTS[id];
+}
+const VIEW_W = ROOM_W, VIEW_H = ROOM_H;
+const cam = { x: 0, y: 0 };
+let showMini = true;
+let autoOn = false;
+let zoneNow = null, zoneBanner = null; // 지역에 들어서면 이름을 띄운다
+function setAuto(on, tell = true) {
+  autoOn = on;
+  $('auto-btn').classList.toggle('on', on);
+  $('auto-btn').textContent = on ? '⚔ 자동 사냥 중 (T)' : '⚔ 자동 사냥 (T)';
+  if (tell) sendMsg({ t: 'auto', on });
+  if (on) { target = null; pendingGather = pendingAttack = pendingNpc = null; }
+}
+function toggleAuto() {
+  if (mapDef(mapId)?.safe || room) { logLine([{ text: '자동 사냥은 별빛 숲에서만 쓸 수 있어요.' }], 'sys'); return; }
+  setAuto(!autoOn);
+}
 const NODE_IMG = Object.fromEntries(Object.entries(NODE_SPRITES).map(([k, f]) => [k, { on: f(true), off: f(false) }]))
 const NODE_CANVAS = Object.fromEntries(Object.entries(NODE_IMG).map(([k, v]) => [k, { on: v.on.canvas(S), off: v.off.canvas(S), w: v.on.w, h: v.on.h }]));
 const MON_SPR = { slime: slime(), shroom: shroomling() };
@@ -132,7 +170,7 @@ let room = null;            // 지금 있는 개인 방 { rid, owner, dept, item
 let decor = false;          // 꾸미기 모드
 let ghost = null;           // { kind, uid, x, y, ok } 놓을/옮길 가구
 let hover = null;           // 마우스 위치 (방 좌표)
-const layoutNow = () => (room ? room.layout : LAYOUTS[mapId]);
+const layoutNow = () => (room ? room.layout : layoutFor(mapId));
 const isMyRoom = () => room && room.rid === myStats.rid;
 
 function addPlayer(p) {
@@ -390,9 +428,14 @@ function enterMap(m) {
   const where = room ? (room.rid === myStats.rid ? '내 방' : `${room.owner}의 방`) : MAPS[mapId].name;
   $('loc').textContent = where;
   $('hint').textContent = mapId === 'forest'
-    ? '채집: 덤불·버섯·수정을 클릭하거나 E · 사냥: 몬스터를 클릭하거나 Space · 가방: I'
+    ? '채집: 덤불·버섯·수정을 클릭하거나 E · 사냥: 몬스터를 클릭하거나 Space · 수정은 남서쪽 골짜기, 버섯은 동쪽 숲 · M: 지도'
+    : mapId === 'campus' ? '남쪽 큰길 끝: 별빛 숲 · 서쪽 빨간 지붕: 기숙사 · M: 지도 · 물약: Q · Enter로 채팅'
     : room ? (room.rid === myStats.rid ? '🪑 방 꾸미기 버튼으로 가구를 놓고 옮겨요 · 아래 발판으로 나가면 공용실' : '구경 중이에요 · 아래 발판으로 나가면 공용실')
-      : '행상인 모모: 상점 · 엘로딘 교수: 과제 · 아래 발판: 별빛 숲 · 오른쪽 끝: 내 방 · 물약: Q · Enter로 채팅';
+      : '행상인 모모: 상점 · 엘로딘 교수: 과제 · 아래 발판: 학원 마당 · 오른쪽 끝: 내 방 · 물약: Q · Enter로 채팅';
+  layoutNow(); updateCam(true);
+  autoOn = false; setAuto(false, false);
+  $('auto-btn').classList.toggle('hidden', !!(room || mapDef(mapId)?.safe));
+  zoneNow = null; zoneBanner = null;
   renderDecor();
   logLine([{ text: `${where}에 왔어요.` }], 'sys');
 }
@@ -413,13 +456,18 @@ function connect() {
         if (room) { room.items = m.items; room.layout = buildRoomLayout(room, ghost?.uid); }
         break;
       case 'rooms': showRooms(m.list); break;
+      case 'auto':
+        setAuto(m.on, false);
+        logLine([{ text: m.on ? '⚔ 자동 사냥을 켰어요. 이 근처에서 알아서 싸우고 채집해요. 켜 둔 채 나가면 돌아왔을 때 보상을 받아요.' : m.why === 'faint' ? '자동 사냥이 멈췄어요. (기절)' : '자동 사냥을 껐어요.' }], 'sys');
+        break;
+      case 'idle': showIdle(m); break;
       case 'quests': quests = m; renderTracker(); renderQuest(); break;
       case 'questDone': { const mm = me(); if (mm) float(mm.x, mm.y - 42, '과제 완료!', '#ffd25a', 1800); logLine([{ text: `📜 「${m.title}」 완료! 엘로딘 교수님께 보고하세요.` }], 'loot'); break; }
       case 'claimed': { const mm = me(); if (mm) float(mm.x, mm.y - 42, '보상 획득!', '#ffd25a', 1600); logLine([{ text: `📜 「${m.title}」 보고 완료 · ${rewardText(m.reward)}` }], 'loot'); break; }
       case 'shop': logLine([{ text: m.text }], 'loot'); { const mm = me(); if (mm) float(mm.x, mm.y - 36, '✓', '#ffd25a', 800); } break;
       case 'state':
         $('hud-online').textContent = m.online;
-        m.players.forEach(s => { const p = players.get(s.id); if (p && s.id !== myId) { p.tx = s.x; p.ty = s.y; p.moving = s.moving; } });
+        m.players.forEach(s => { const p = players.get(s.id); if (p && (s.id !== myId || autoOn)) { p.tx = s.x; p.ty = s.y; p.moving = s.moving; } });
         (m.monsters || []).forEach(s => { const mo = monsters.get(s.id); if (mo) { mo.tx = s.x; mo.ty = s.y; mo.hp = s.hp; mo.moving = s.moving; } });
         break;
       case 'node': { const n = nodes[m.id]; if (n) n.alive = m.alive; break; }
@@ -503,15 +551,17 @@ window.addEventListener('keydown', e => {
     return;
   }
   if (typing) return;
-  if (KEYMAP[e.key]) { keys.add(e.key); target = null; pendingGather = pendingAttack = null; e.preventDefault(); return; }
+  if (KEYMAP[e.key]) { if (autoOn) setAuto(false); keys.add(e.key); target = null; pendingGather = pendingAttack = null; e.preventDefault(); return; }
+  if (e.key === 't' || e.key === 'T') { toggleAuto(); return; }
   if (e.key === 'e' || e.key === 'E') { const npc = nearNpc(); if (npc) openNpc(npc); else { const n = nearestNode(); if (n) tryGather(n); } }
   if (e.key === 'q' || e.key === 'Q') usePotion();
   if (e.key === ' ') { e.preventDefault(); const mo = nearestMonster(); if (mo) tryAttack(mo); }
   if (e.key === 'i' || e.key === 'I') $('bag').classList.toggle('hidden');
+  if (e.key === 'm' || e.key === 'M') showMini = !showMini;
 });
 window.addEventListener('keyup', e => keys.delete(e.key));
 window.addEventListener('blur', () => keys.clear());
-const roomPos = e => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * ROOM_W, y: (e.clientY - r.top) / r.height * ROOM_H }; };
+const roomPos = e => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * VIEW_W + cam.x, y: (e.clientY - r.top) / r.height * VIEW_H + cam.y }; };
 // 가구는 마우스가 가구의 발밑 가운데(벽 가구는 정가운데)에 오도록, 2px 격자에 맞춘다
 function ghostAt(kind, p) {
   const f = FURNITURE[kind];
@@ -552,6 +602,7 @@ cv.addEventListener('pointerdown', e => {
   const { x, y } = roomPos(e);
   $('chat-input').blur();
   if (decor && isMyRoom()) { hover = { x, y }; decorClick({ x, y }); return; }
+  if (autoOn) setAuto(false);
   pendingGather = pendingAttack = null;
   const npc = npcsHere().find(n => Math.abs(x - n.x) < 12 && y > n.y - 32 && y < n.y + 3);
   if (npc) { if (nearNpc(npc.id)) openNpc(npc); else { pendingNpc = npc.id; target = { x: npc.x, y: npc.y + 10 }; } return; }
@@ -572,11 +623,15 @@ $('chat-form').addEventListener('submit', e => {
 // ───────── 이동, 충돌, 출구 ─────────
 function blocked(x, y) {
   if (blockedOn(mapId, x, y)) return true;
-  return layoutNow().objects.some(o => o.block && x + 4 > o.block.x && x - 4 < o.block.x + o.block.w && y + 1 > o.block.y && y - 2 < o.block.y + o.block.h);
+  const L = layoutNow();
+  if (L.big) return false;
+  return L.objects.some(o => o.block && x + 4 > o.block.x && x - 4 < o.block.x + o.block.w && y + 1 > o.block.y && y - 2 < o.block.y + o.block.h);
 }
 function stepMe(dt, now) {
   const m = me();
   if (!m) return;
+  checkZone(m, now);
+  if (autoOn) return;
   let dx = 0, dy = 0;
   keys.forEach(k => { dx += KEYMAP[k][0]; dy += KEYMAP[k][1]; });
   if (!dx && !dy && target) {
@@ -607,8 +662,11 @@ function stepMe(dt, now) {
   def.exits.forEach((ex, i) => {
     const inside = m.x >= ex.x - 2 && m.x <= ex.x + ex.w + 2 && m.y >= ex.y - 2 && m.y <= ex.y + ex.h + 2;
     const b = def.bounds;
-    const edge = ex.edge === 'bottom' ? m.y >= b.y2 - 2 : ex.edge === 'left' ? m.x <= b.x1 + 2 : m.x >= b.x2 - 2;
-    if (inside && edge && now - lastWarp > 1200) { lastWarp = now; sendMsg({ t: 'warp', exit: i }); }
+    const edge = ex.edge === 'door' ? true : ex.edge === 'bottom' ? m.y >= b.y2 - 2 : ex.edge === 'top' ? m.y <= b.y1 + 2 : ex.edge === 'left' ? m.x <= b.x1 + 2 : m.x >= b.x2 - 2;
+    if (inside && edge && now - lastWarp > 1200) {
+      lastWarp = now;
+      if (ex.to) sendMsg({ t: 'warp', exit: i }); else float(m.x, m.y - 40, '문이 잠겨 있어요', '#ffe8a0', 1400);
+    }
   });
   const key = `${Math.round(m.x)},${Math.round(m.y)},${m.moving}`;
   if (ws?.readyState === 1 && key !== lastSentKey && now - lastSent > 90) {
@@ -616,6 +674,24 @@ function stepMe(dt, now) {
     lastSent = now; lastSentKey = key;
   }
 }
+
+function checkZone(m, now) {
+  const z = MAPS[mapId]?.zones ? zoneAt(MAPS[mapId], m.x, m.y) : null;
+  if (z && z !== zoneNow) zoneBanner = { z, t0: now };
+  if (z !== zoneNow) $('loc').textContent = z ? `${MAPS[mapId].name} · ${z.name}` : (room ? $('loc').textContent : MAPS[mapId]?.name || $('loc').textContent);
+  zoneNow = z;
+}
+function showIdle(m) {
+  const items = Object.entries(m.items || {}).map(([k, n]) => `${ITEMS[k].name} ×${n}`).join(', ');
+  const h = Math.floor(m.minutes / 60), mm = m.minutes % 60;
+  const body = $('idle-body'); body.replaceChildren();
+  [`${m.where}에서 ${h ? h + '시간 ' : ''}${mm}분 동안 혼자 수련했어요.`, `몬스터 ${m.kills}마리를 물리쳤어요.`, `🪙 ${m.gold} G · ✨ 경험치 ${m.exp}`, items ? `🎒 ${items}` : '']
+    .filter(Boolean).forEach(t => { const d = document.createElement('div'); d.textContent = t; body.append(d); });
+  $('idle').classList.remove('hidden');
+  logLine([{ text: `🌙 방치 보상: ${m.kills}마리 · ${m.gold} G · 경험치 ${m.exp}${items ? ' · ' + items : ''}` }], 'loot');
+}
+$('idle-close').addEventListener('click', () => $('idle').classList.add('hidden'));
+$('auto-btn').addEventListener('click', toggleAuto);
 
 // ───────── 그리기 ─────────
 function wrap(text, maxW) {
@@ -666,17 +742,44 @@ function shadowAt(x, y, rx) {
   ctx.fillStyle = 'rgba(20,10,30,0.28)';
   ctx.beginPath(); ctx.ellipse(x * S, (y + 0.5) * S, rx * S, 2.5 * S, 0, 0, Math.PI * 2); ctx.fill();
 }
+function updateCam(snap = false) {
+  const L = layoutNow(), m = me();
+  if (!L?.big || !m) { cam.x = cam.y = 0; return; }
+  const tx = Math.max(0, Math.min(L.w - VIEW_W, Math.round(m.x - VIEW_W / 2)));
+  const ty = Math.max(0, Math.min(L.h - VIEW_H, Math.round(m.y - 20 - VIEW_H / 2)));
+  cam.x = tx; cam.y = ty;
+}
+function drawMini(L) {
+  if (!showMini) return;
+  const sc = 1.25, mw = L.mini.width * sc, mh = L.mini.height * sc, x0 = cv.width - mw - 10, y0 = 10;
+  ctx.globalAlpha = 0.85;
+  ctx.fillStyle = '#1a1020'; ctx.fillRect(x0 - 3, y0 - 3, mw + 6, mh + 6);
+  ctx.drawImage(L.mini, x0, y0, mw, mh);
+  ctx.globalAlpha = 1;
+  const k = sc / 16;
+  ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 1;
+  ctx.strokeRect(x0 + cam.x * k, y0 + cam.y * k, VIEW_W * k, VIEW_H * k);
+  mapDef(mapId).exits.forEach(ex => { if (!ex.to) return; ctx.fillStyle = '#ffd25a'; ctx.fillRect(x0 + (ex.x + ex.w / 2) * k - 2, y0 + (ex.y + ex.h / 2) * k - 2, 4, 4); });
+  players.forEach(p => { ctx.fillStyle = p.id === myId ? '#ffffff' : DEPT[p.profile.dept].color; ctx.fillRect(x0 + p.x * k - 2, y0 + p.y * k - 2, p.id === myId ? 5 : 4, p.id === myId ? 5 : 4); });
+}
 function draw(now) {
   const L = layoutNow();
-  ctx.drawImage(L.bg, 0, 0);
+  updateCam();
+  ctx.fillStyle = '#1a1020'; ctx.fillRect(0, 0, cv.width, cv.height);
+  if (L.big) ctx.drawImage(L.ground, cam.x, cam.y, VIEW_W, VIEW_H, 0, 0, VIEW_W * S, VIEW_H * S);
+  else ctx.drawImage(L.bg, 0, 0);
+  ctx.save();
+  ctx.translate(-cam.x * S, -cam.y * S);
+  const inView = (x, y, w, h) => x + w > cam.x - 4 && x < cam.x + VIEW_W + 4 && y + h > cam.y - 4 && y < cam.y + VIEW_H + 40;
   // 꾸미기 중: 바닥 가구 발밑 표시
   if (decor) {
     ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1;
     L.objects.forEach(o => o.block && ctx.strokeRect(o.block.x * S, o.block.y * S, o.block.w * S, o.block.h * S));
   }
   const mine = me();
+  const signs = [];
   const list = [
-    ...L.objects.map(o => ({ z: o.z, kind: 'obj', o })),
+    ...L.objects.filter(o => !L.big || inView(o.x, o.y, o.w, o.h)).map(o => ({ z: o.z, kind: 'obj', o })),
     ...nodes.map(n => ({ z: n.y, kind: 'node', n })),
     ...[...monsters.values()].map(m => ({ z: m.y, kind: 'mon', m })),
     ...[...players.values()].map(p => ({ z: p.y + 0.5, kind: 'player', p })),
@@ -685,7 +788,8 @@ function draw(now) {
   for (const it of list) {
     if (it.kind === 'obj') {
       if (it.o.shadow) shadowAt(it.o.x + it.o.w / 2, it.o.z - 2, it.o.w / 2 - 3);
-      ctx.drawImage(it.o.img, it.o.x * S, it.o.y * S);
+      ctx.drawImage(it.o.img || objImg(it.o.k, it.o.v), it.o.x * S, it.o.y * S);
+      if (it.o.data && mine && Math.hypot(mine.x - (it.o.x + 11), mine.y - (it.o.y + 22)) < 90) signs.push(it.o);
       continue;
     }
     if (it.kind === 'npc') {
@@ -730,7 +834,10 @@ function draw(now) {
       ctx.globalAlpha = m.alive ? 1 : 0.4;
       ctx.drawImage(c.img, (px - Math.floor(c.w / 2) + shake) * S, (py - c.h + 1 - hop) * S);
       ctx.globalAlpha = 1;
-      if (m.alive && (m.hp < m.maxHp || (mine && dist(mine, m) <= ATTACK_RANGE))) bar(px * S, (py - c.h - 4) * S, 48, m.hp / m.maxHp, '#ff6b6b');
+      if (m.alive && (m.hp < m.maxHp || (mine && dist(mine, m) <= ATTACK_RANGE))) {
+        bar(px * S, (py - c.h - 4) * S, 48, m.hp / m.maxHp, '#ff6b6b');
+        if (m.lv > 1) { ctx.font = '11px Galmuri11, monospace'; ctx.fillStyle = '#ffe8a0'; ctx.strokeStyle = '#1a1020'; ctx.lineWidth = 3; ctx.strokeText(`Lv${m.lv}`, px * S + 28, (py - c.h - 2) * S); ctx.fillText(`Lv${m.lv}`, px * S + 28, (py - c.h - 2) * S); }
+      }
       continue;
     }
     const p = it.p, px = Math.round(p.x), py = Math.round(p.y);
@@ -742,10 +849,17 @@ function draw(now) {
   }
   // 출구 표시
   ctx.font = '12px Galmuri11, monospace'; ctx.textBaseline = 'middle';
+  signs.forEach(o => {
+    const t = o.data, w = ctx.measureText(t).width + 14, x = (o.x + 11) * S, y = (o.y - 6) * S;
+    ctx.fillStyle = 'rgba(70,44,20,0.92)'; roundRect(x - w / 2, y - 10, w, 20, 6); ctx.fill();
+    ctx.strokeStyle = '#d9b25a'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = '#ffe8a0'; ctx.fillText(t, x - w / 2 + 7, y);
+  });
   mapDef(mapId).exits.forEach(ex => {
-    const t = ex.label, w = ctx.measureText(t).width + 12;
-    const x = (ex.edge === 'bottom' ? ex.x + ex.w / 2 : ex.edge === 'left' ? 30 : ex.x - 20) * S;
-    const y = (ex.edge === 'right' ? ex.y + ex.h / 2 : ex.y - 6) * S;
+    if (!ex.to && !(mine && Math.hypot(mine.x - (ex.x + ex.w / 2), mine.y - ex.y) < 70)) return;
+    const t = ex.to ? ex.label : `${ex.label} (준비 중)`, w = ctx.measureText(t).width + 12;
+    const x = (ex.edge === 'bottom' || ex.edge === 'top' || ex.edge === 'door' ? ex.x + ex.w / 2 : ex.edge === 'left' ? 30 : ex.x - 20) * S;
+    const y = (ex.edge === 'right' ? ex.y + ex.h / 2 : ex.edge === 'top' ? ex.y + ex.h + 14 : ex.edge === 'door' ? ex.y + ex.h + 8 : ex.y - 6) * S;
     ctx.fillStyle = 'rgba(20,24,48,0.75)'; roundRect(x - w / 2, y - 9, w, 18, 6); ctx.fill();
     ctx.fillStyle = '#ffe8a0'; ctx.fillText(t, x - w / 2 + 6, y);
   });
@@ -795,6 +909,23 @@ function draw(now) {
     ctx.strokeStyle = 'rgba(255,240,180,0.8)'; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.ellipse(target.x * S, target.y * S, 10, 4, 0, 0, Math.PI * 2); ctx.stroke();
   }
+  ctx.restore();
+  if (L.big) drawMini(L);
+  if (zoneBanner) {
+    const k = (now - zoneBanner.t0) / 2800;
+    if (k >= 1) zoneBanner = null;
+    else {
+      ctx.globalAlpha = Math.min(1, (1 - k) * 3, k * 8);
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const z = zoneBanner.z, lvOk = myStats.level >= z.lv;
+      ctx.fillStyle = 'rgba(20,16,36,0.8)'; roundRect(cv.width / 2 - 170, 26, 340, 62, 10); ctx.fill();
+      ctx.strokeStyle = '#d9b25a'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.font = 'bold 24px Galmuri11, monospace'; ctx.fillStyle = '#ffe8a0'; ctx.fillText(z.name, cv.width / 2, 50);
+      ctx.font = '13px Galmuri11, monospace'; ctx.fillStyle = lvOk ? '#bfe8a8' : '#ff9a8a';
+      ctx.fillText(`권장 Lv ${z.lv}${lvOk ? '' : ' · 아직 위험해요!'}`, cv.width / 2, 74);
+      ctx.textAlign = 'left'; ctx.globalAlpha = 1;
+    }
+  }
 }
 
 let last = performance.now();
@@ -802,7 +933,7 @@ function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   stepMe(dt, now);
   const k = Math.min(1, dt * 10);
-  players.forEach(p => { if (p.id !== myId) { p.x += (p.tx - p.x) * k; p.y += (p.ty - p.y) * k; } });
+  players.forEach(p => { if (p.id !== myId || autoOn) { p.x += (p.tx - p.x) * k; p.y += (p.ty - p.y) * k; } });
   monsters.forEach(m => { m.x += (m.tx - m.x) * k; m.y += (m.ty - m.y) * k; });
   $('hud-clock').textContent = hhmm(Date.now());
   draw(now);

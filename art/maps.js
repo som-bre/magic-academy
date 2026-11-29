@@ -1,4 +1,5 @@
 // 맵·아이템·몬스터 데이터 (서버와 클라이언트가 같이 쓴다. 그림 코드 없음)
+import { buildCampus, buildForest, solidAt } from './world.js';
 
 export const ITEMS = {
   herb: { name: '약초', icon: 'herb', price: 2 },
@@ -125,13 +126,14 @@ export function canPlace(items, kind, x, y, ignoreUid = null) {
   return !others.some(o => FURNITURE[o.kind].layer === 'floor' && overlap(foot, footRect(o.kind, o.x, o.y)));
 }
 
+const CAMPUS = buildCampus();
 export const MAPS = {
   dorm: {
     name: '기숙사 공용실', w: 256, h: 184,
     bounds: { x1: 6, x2: 250, y1: 70, y2: 181 },
     spawn: { x: 128, y: 140 },
     exits: [
-      { x: 110, y: 176, w: 36, h: 8, to: 'forest', arrive: { x: 22, y: 120 }, label: '별빛 숲 ▼', edge: 'bottom' },
+      { x: 110, y: 176, w: 36, h: 8, to: 'campus', arrive: { x: CAMPUS.dormDoor.x, y: CAMPUS.dormDoor.y + 16 }, label: '학원 마당 ▼', edge: 'bottom' },
       { x: 244, y: 118, w: 12, h: 28, to: 'myroom', arrive: { x: 128, y: 160 }, label: '내 방 ▶', edge: 'right' },
     ],
     blocks: [{ x: 64, y: 96, w: 12, h: 6 }, { x: 144, y: 92, w: 12, h: 6 }], // 행상인, 교수 자리
@@ -145,24 +147,8 @@ export const MAPS = {
     blocks: [],
     safe: true,
   },
-  forest: {
-    name: '별빛 숲', w: 256, h: 184,
-    bounds: { x1: 4, x2: 252, y1: 42, y2: 181 },
-    spawn: { x: 22, y: 120 },
-    exits: [{ x: 0, y: 100, w: 8, h: 40, to: 'dorm', arrive: { x: 128, y: 166 }, label: '◀ 기숙사', edge: 'left' }],
-    // 나무 밑동, 연못 (몬스터와 플레이어 모두 못 지나감)
-    blocks: [
-      { x: 212, y: 98, w: 14, h: 8 },
-      { x: 174, y: 142, w: 62, h: 28 },
-    ],
-    nodes: [
-      { kind: 'herb', x: 60, y: 74 }, { kind: 'herb', x: 150, y: 64 }, { kind: 'herb', x: 240, y: 128 }, { kind: 'herb', x: 112, y: 170 },
-      { kind: 'mush', x: 92, y: 96 }, { kind: 'mush', x: 168, y: 120 }, { kind: 'mush', x: 64, y: 150 },
-      { kind: 'crystal', x: 238, y: 58 }, { kind: 'crystal', x: 136, y: 152 },
-    ],
-    monsterArea: { x1: 50, x2: 246, y1: 52, y2: 178 },
-    monsters: ['slime', 'slime', 'slime', 'slime', 'shroom', 'shroom'],
-  },
+  campus: CAMPUS,
+  forest: buildForest(),
 };
 
 // 'room:abcd' 같은 개인 방은 MAPS.room 설정을 쓴다
@@ -173,6 +159,7 @@ export function blockedOn(map, x, y, pad = 4) {
   if (!m) return true;
   const b = m.bounds;
   if (x < b.x1 || x > b.x2 || y < b.y1 || y > b.y2) return true;
+  if (m.tiles) return solidAt(m, x - pad, y - 2) || solidAt(m, x + pad, y - 2) || solidAt(m, x - pad, y + 1) || solidAt(m, x + pad, y + 1) || solidAt(m, x, y - 2) || solidAt(m, x, y + 1);
   return m.blocks.some(r => x + pad > r.x && x - pad < r.x + r.w && y + 1 > r.y && y - 2 < r.y + r.h);
 }
 
