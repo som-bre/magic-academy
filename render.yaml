@@ -11,6 +11,9 @@ services:
     envVars:
       - key: DATA_DIR
         value: /data
+      # Neon 같은 외부 Postgres 주소. 있으면 계정·캐릭터가 거기에 저장돼서 다시 배포해도 남는다.
+      - key: DATABASE_URL
+        sync: false
     # disk:
     #   name: lumengard-data
     #   mountPath: /data

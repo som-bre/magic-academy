@@ -67,12 +67,22 @@ ALLOWED_ORIGINS = https://magic-academy.vercel.app
 
 (여러 개면 쉼표로 구분. Render 자기 주소는 항상 허용된다.)
 
-## 계정과 저장
+## 계정과 저장 (Neon 무료 데이터베이스)
 
-회원가입한 계정은 `DATA_DIR/accounts.json`, 캐릭터 진행은 `DATA_DIR/saves.json`에 저장된다.
+`DATABASE_URL`이 있으면 계정과 캐릭터를 Postgres에 저장한다 (없으면 `DATA_DIR`의 JSON 파일).
+Render 무료 플랜은 디스크가 없으니, 무료 Postgres인 Neon을 붙여야 다시 배포해도 계정이 남는다.
+
+1. neon.tech에서 가입한다 (GitHub 로그인 가능, 카드 필요 없음).
+2. 새 프로젝트를 만든다. 지역은 Render와 가까운 AWS Asia Pacific (Singapore).
+3. 대시보드의 Connect 버튼에서 연결 주소를 복사한다.
+   `postgresql://...@...neon.tech/neondb?sslmode=require&channel_binding=require` 모양이다.
+   이 주소에는 비밀번호가 들어 있으니 다른 곳에 올리거나 공유하지 않는다.
+4. Render → magic-academy 서비스 → Environment → `DATABASE_URL`에 붙여 넣고 저장한다.
+   저장하면 다시 배포된다.
+5. Render 로그에 `저장소: Postgres`가 나오면 성공이다.
+
+서버는 `lg_records` 표 하나를 스스로 만들고, 바뀐 캐릭터·계정만 3초마다 써 넣는다.
 비밀번호는 scrypt로 해시해서만 보관하고, 로그인 세션은 30일 동안 유지된다.
-Render 무료 플랜은 디스크가 없어서 다시 배포하거나 서버가 잠들면 계정과 캐릭터가 모두 사라진다.
-계정을 오래 남기려면 디스크가 붙는 플랜을 쓰거나 외부 데이터베이스로 옮겨야 한다.
 
 ## 서버 환경 변수
 
@@ -82,5 +92,6 @@ Render 무료 플랜은 디스크가 없어서 다시 배포하거나 서버가 
 | `DATA_DIR` | `./data` (Docker에선 `/data`) | saves.json 위치 |
 | `ALLOWED_ORIGINS` | 비어 있음 = 모두 허용 | 접속을 허락할 화면 주소 |
 | `MAX_PLAYERS` | 60 | 동시 접속 한도 |
+| `DATABASE_URL` | 비어 있음 = 파일에 저장 | 계정·캐릭터를 저장할 Postgres 주소 |
 
 `fly.toml`은 Fly.io(도쿄)로 옮기고 싶을 때 쓸 수 있다.

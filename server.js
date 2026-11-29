@@ -14,6 +14,7 @@ import {
   QUESTS_MAIN, QUESTS_DAILY, DAILY_COUNT, NPC_RANGE,
 } from './art/maps.js';
 import { zoneAt } from './art/world.js';
+import { openStore } from './store.js';
 import { STORY, CHAPTERS, INTRO, CAST, NPC_PLACE } from './art/story.js';
 import { STYLE, SKILLS, SPECS, SPEC_LEVEL, elemMult, rankMult, canLearn, skillPoints, spentPoints, RESET_COST } from './art/skills.js';
 
@@ -45,26 +46,17 @@ const server = http.createServer(async (req, res) => {
 
 // ── 저장 ──
 const DATA_DIR = process.env.DATA_DIR || join(ROOT, 'data');
-const SAVE_FILE = join(DATA_DIR, 'saves.json');
-let saves = {};
-try { saves = JSON.parse(await readFile(SAVE_FILE, 'utf8')); } catch { saves = {}; }
+// 저장소: DATABASE_URL(Postgres)이 있으면 거기에, 없으면 data 폴더 파일에
+const store = await openStore({ dataDir: DATA_DIR, databaseUrl: process.env.DATABASE_URL });
+const { saves, accounts } = await store.load();
+console.log(`저장소: ${store.kind} · 캐릭터 ${Object.keys(saves).length} · 계정 ${Object.keys(accounts.users).length}`);
 const byRid = new Map(Object.values(saves).map(s => [s.rid, s]));
 // 계정: 아이디·비밀번호(scrypt 해시), 로그인 세션, 계정마다 캐릭터 3칸
-const ACC_FILE = join(DATA_DIR, 'accounts.json');
-let accounts = { users: {}, sessions: {} };
-try { accounts = JSON.parse(await readFile(ACC_FILE, 'utf8')); } catch { /* 처음 */ }
-accounts.users ||= {}; accounts.sessions ||= {};
 let dirty = false, writing = false;
 async function flush() {
   if (!dirty || writing) return;
   dirty = false; writing = true;
-  try {
-    await mkdir(DATA_DIR, { recursive: true });
-    await writeFile(SAVE_FILE + '.tmp', JSON.stringify(saves));
-    await rename(SAVE_FILE + '.tmp', SAVE_FILE);
-    await writeFile(ACC_FILE + '.tmp', JSON.stringify(accounts));
-    await rename(ACC_FILE + '.tmp', ACC_FILE);
-  } catch (e) { console.error('save failed', e); dirty = true; }
+  try { await store.save(saves, accounts); } catch (e) { console.error('save failed', e.message); dirty = true; }
   writing = false;
 }
 setInterval(flush, 3000);
@@ -1026,7 +1018,14 @@ setInterval(() => {
   }
 }, DT * 1000);
 
-process.on('SIGINT', async () => { dirty = true; await flush(); process.exit(0); });
-process.on('SIGTERM', async () => { dirty = true; await flush(); process.exit(0); });
+async function shutdown() {
+  dirty = true;
+  while (writing) await new Promise(r => setTimeout(r, 50));
+  await flush();
+  await store.close().catch(() => {});
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
 
 server.listen(PORT, () => console.log(`Lumengard server on http://localhost:${PORT} (data: ${DATA_DIR})`));
