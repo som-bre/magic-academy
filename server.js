@@ -69,7 +69,7 @@ function newSave(token) {
   return s;
 }
 
-// ALLOWED_ORIGINS(쉼표 구분)를 정하면 그 사이트에서 연 화면만 접속할 수 있다. 예: https://lumengard.vercel.app
+// ALLOWED_ORIGINS(쉼표 구분)를 정하면 그 사이트에서 연 화면만 접속할 수 있다. 예: https://magic-academy.vercel.app
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim().replace(/\/+$/, '')).filter(Boolean);
 const wss = new WebSocketServer({
   server, path: '/ws', maxPayload: 4096,

@@ -3,7 +3,7 @@
 # 저장을 남기려면 plan을 starter로 바꾸고 아래 disk 주석을 푼다 (월 약 7달러).
 services:
   - type: web
-    name: lumengard
+    name: magic-academy
     runtime: docker
     plan: free
     region: singapore

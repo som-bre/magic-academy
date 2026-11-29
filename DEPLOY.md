@@ -5,17 +5,17 @@
 그래서 Vercel에는 화면만 올리고 서버는 Render에 둔다.
 
 ```
-플레이어 브라우저 ──화면──▶ Vercel (lumengard.vercel.app)
-                 └─wss──▶ Render (lumengard-xxxx.onrender.com/ws) ── /data/saves.json
+플레이어 브라우저 ──화면──▶ Vercel (magic-academy.vercel.app)
+                 └─wss──▶ Render (magic-academy-xxxx.onrender.com/ws) ── /data/saves.json
 ```
 
 ## 1. GitHub에 올리기
 
-1. github.com에서 빈 저장소 `lumengard`를 만든다 (README 추가하지 않기, 비공개 가능).
+1. github.com에서 빈 저장소 `magic-academy`를 만든다 (완료: github.com/som-bre/magic-academy, 공개).
 2. 이 폴더에서:
 
 ```bash
-git remote add origin https://github.com/<내 아이디>/lumengard.git
+git remote add origin https://github.com/som-bre/magic-academy.git
 ```
 
 ```bash
@@ -30,9 +30,9 @@ git push -u origin main
 ## 2. Render에 서버 올리기
 
 1. render.com에 GitHub 계정으로 로그인.
-2. New → Blueprint → `lumengard` 저장소 선택. `render.yaml`대로 서버가 만들어진다
+2. New → Blueprint → `magic-academy` 저장소 선택. `render.yaml`대로 서버가 만들어진다
    (Docker, 싱가포르, 무료 플랜).
-3. 배포가 끝나면 주소가 생긴다. 예: `https://lumengard-xxxx.onrender.com`
+3. 배포가 끝나면 주소가 생긴다. 예: `https://magic-academy-xxxx.onrender.com`
    이 주소만으로도 게임 전체가 돌아간다 (서버가 화면도 같이 보낸다).
 
 무료 플랜이라 알아둘 것:
@@ -46,23 +46,23 @@ git push -u origin main
 `config.js`:
 
 ```js
-export const SERVER_URL = 'wss://lumengard-xxxx.onrender.com/ws';
+export const SERVER_URL = 'wss://magic-academy-xxxx.onrender.com/ws';
 ```
 
 커밋하고 push.
 
 ## 4. Vercel에 화면 올리기
 
-1. vercel.com → Add New → Project → `lumengard` 저장소 Import.
+1. vercel.com → Add New → Project → `magic-academy` 저장소 Import.
 2. Framework Preset은 Other, 나머지는 그대로 두고 Deploy (`vercel.json`이 설정을 갖고 있다).
-3. 주소가 생긴다. 예: `https://lumengard.vercel.app`
+3. 주소가 생긴다. 예: `https://magic-academy.vercel.app`
 
 ## 5. 다른 사이트에서 서버에 붙지 못하게 막기
 
 Render → 서비스 → Environment에 추가:
 
 ```
-ALLOWED_ORIGINS = https://lumengard.vercel.app
+ALLOWED_ORIGINS = https://magic-academy.vercel.app
 ```
 
 (여러 개면 쉼표로 구분. Render 자기 주소는 항상 허용된다.)
