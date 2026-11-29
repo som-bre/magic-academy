@@ -7,6 +7,8 @@ import { MAPS, ITEMS, MONSTERS, GATHER_RANGE, ATTACK_RANGE, blockedOn, mapDef, F
 import { SERVER_URL } from './config.js';
 import { OBJ, zoneAt } from './art/world.js';
 import { renderGround, objSprite, objKey, TILE_COLOR } from './art/worldart.js';
+import { ELEMENTS, BEATS, STYLE, SKILLS, SPECS, SPEC_LEVEL, SKILL_MAX, skillsOf, canLearn, RESET_COST } from './art/skills.js';
+import { Pix } from './art/engine.js';
 const { icon, slime, shroomling } = F;
 
 const S = 3;                        // 화면 배율
@@ -109,6 +111,20 @@ function layoutFor(id) {
 const VIEW_W = ROOM_W, VIEW_H = ROOM_H;
 const cam = { x: 0, y: 0 };
 let showMini = true;
+const fxs = [];            // 스킬·공격 효과
+let summons = [], clouds = [];
+const cdEnd = {};          // 스킬 재사용 끝나는 시각 (performance.now 기준)
+const styleNow = () => STYLE[profile.dept] || STYLE.magic;
+// 마공학 포탑 그림
+const TURRET_IMG = (() => {
+  const p = new Pix(16, 22);
+  p.rect(3, 16, 10, 5, '#555a62'); p.hline(3, 12, 16, '#7a8088');
+  p.rect(6, 9, 4, 8, '#6a7078');
+  p.ellipseBox(2, 2, 12, 10, '#e58a38'); p.ellipseBox(4, 3, 5, 4, '#ffb870');
+  p.rect(10, 6, 6, 3, '#3a3e46');
+  p.ellipse(8, 7, 2, 2, '#ffe04a'); p.set(7, 6, '#ffffff');
+  return p.outline().canvas(S);
+})();
 let autoOn = false;
 let zoneNow = null, zoneBanner = null; // 지역에 들어서면 이름을 띄운다
 function setAuto(on, tell = true) {
@@ -207,6 +223,8 @@ function renderStats() {
   $('hp-fill').style.width = `${Math.max(0, s.hp / s.maxHp * 100)}%`;
   $('hp-text').textContent = `${Math.max(0, s.hp)}/${s.maxHp}`;
   $('lv').textContent = s.level;
+  $('mp-fill').style.width = `${Math.max(0, (s.mp ?? 0) / (s.maxMp || 1) * 100)}%`;
+  $('mp-text').textContent = `${s.mp ?? 0}/${s.maxMp ?? 0}`;
   $('exp-fill').style.width = `${s.exp / s.next * 100}%`;
   $('gold').textContent = s.gold;
   renderBag();
@@ -421,6 +439,9 @@ function enterMap(m) {
   m.players.forEach(addPlayer);
   nodes = m.nodes;
   m.monsters.forEach(addMonster);
+  summons = (m.summons || []).map(x => ({ ...x, until: performance.now() + x.left }));
+  clouds = (m.clouds || []).map(c => ({ ...c, until: performance.now() + c.left }));
+  fxs.length = 0;
   bolts.length = floats.length = puffs.length = 0;
   target = pendingGather = pendingAttack = null;
   const mine = players.get(myId);
@@ -428,7 +449,7 @@ function enterMap(m) {
   const where = room ? (room.rid === myStats.rid ? '내 방' : `${room.owner}의 방`) : MAPS[mapId].name;
   $('loc').textContent = where;
   $('hint').textContent = mapId === 'forest'
-    ? '채집: 덤불·버섯·수정을 클릭하거나 E · 사냥: 몬스터를 클릭하거나 Space · 수정은 남서쪽 골짜기, 버섯은 동쪽 숲 · M: 지도'
+    ? '사냥: 클릭·Space · 스킬: 1~5 · 스킬 배우기: K · 자동 사냥: T · 채집: E · 지도: M'
     : mapId === 'campus' ? '남쪽 큰길 끝: 별빛 숲 · 서쪽 빨간 지붕: 기숙사 · M: 지도 · 물약: Q · Enter로 채팅'
     : room ? (room.rid === myStats.rid ? '🪑 방 꾸미기 버튼으로 가구를 놓고 옮겨요 · 아래 발판으로 나가면 공용실' : '구경 중이에요 · 아래 발판으로 나가면 공용실')
       : '행상인 모모: 상점 · 엘로딘 교수: 과제 · 아래 발판: 학원 마당 · 오른쪽 끝: 내 방 · 물약: Q · Enter로 채팅';
@@ -451,7 +472,12 @@ function connect() {
       case 'map': enterMap(m); break;
       case 'join': addPlayer(m.player); break;
       case 'leave': players.delete(m.id); break;
-      case 'stats': myStats = { ...m, dept: profile.dept }; renderStats(); break;
+      case 'stats': {
+        myStats = { ...m, dept: profile.dept };
+        for (const [k, ms] of Object.entries(m.cds || {})) cdEnd[k] = now + ms;
+        renderStats(); renderSkillBar(); if (!$('skillwin').classList.contains('hidden')) renderSkills();
+        break;
+      }
       case 'room':
         if (room) { room.items = m.items; room.layout = buildRoomLayout(room, ghost?.uid); }
         break;
@@ -467,16 +493,29 @@ function connect() {
       case 'shop': logLine([{ text: m.text }], 'loot'); { const mm = me(); if (mm) float(mm.x, mm.y - 36, '✓', '#ffd25a', 800); } break;
       case 'state':
         $('hud-online').textContent = m.online;
-        m.players.forEach(s => { const p = players.get(s.id); if (p && (s.id !== myId || autoOn)) { p.tx = s.x; p.ty = s.y; p.moving = s.moving; } });
-        (m.monsters || []).forEach(s => { const mo = monsters.get(s.id); if (mo) { mo.tx = s.x; mo.ty = s.y; mo.hp = s.hp; mo.moving = s.moving; } });
+        m.players.forEach(s => { const p = players.get(s.id); if (!p) return; p.b = s.b || ''; if (s.id !== myId || autoOn) { p.tx = s.x; p.ty = s.y; p.moving = s.moving; } });
+        (m.monsters || []).forEach(s => { const mo = monsters.get(s.id); if (mo) { mo.tx = s.x; mo.ty = s.y; mo.hp = s.hp; mo.moving = s.moving; mo.st = s.st || ''; } });
         break;
       case 'node': { const n = nodes[m.id]; if (n) n.alive = m.alive; break; }
       case 'spawn': addMonster(m.monster); break;
-      case 'bolt': {
-        const from = players.get(m.from), to = monsters.get(m.to);
-        if (from && to) bolts.push({ x0: from.x, y0: from.y - 16, to: m.to, t0: now, dur: 220, color: m.color, dmg: m.dmg });
+      case 'shot': {
+        const from = m.from != null ? players.get(m.from) : { x: m.sx, y: m.sy + 16 }, to = monsters.get(m.to);
+        if (!from || !to) break;
+        const color = ELEMENTS[m.el]?.color || '#ffffff';
+        if (m.kind === 'melee') fxs.push({ type: 'swipe', x: to.x, y: to.y - 8, color, t0: now, dur: 180 });
+        else fxs.push({ type: 'proj', x0: from.x, y0: from.y - 16, to: m.to, color, t0: now, dur: m.kind === 'flask' ? 320 : m.kind === 'turret' ? 140 : 220, arc: m.kind === 'flask', size: m.kind === 'turret' ? 3 : 4, ring: m.kind === 'flask' ? 20 : 0 });
         break;
       }
+      case 'hit': {
+        const mo = monsters.get(m.id);
+        if (!mo) break;
+        mo.hitUntil = now + 200;
+        const col = m.weak ? '#ffd25a' : m.resist ? '#a8a8b8' : m.dot ? '#9be08a' : (ELEMENTS[m.el]?.color || '#ffffff');
+        float(mo.x + (Math.random() - 0.5) * 10, mo.y - 22, (m.weak ? '약점! ' : '') + m.dmg, col, m.dot ? 700 : 900);
+        break;
+      }
+      case 'cast': castFx(m, now); break;
+      case 'summons': summons = m.list.map(x => ({ ...x, until: now + x.left })); break;
       case 'kill': {
         const mo = monsters.get(m.id);
         if (mo) {
@@ -528,11 +567,11 @@ function nearestNode() {
 }
 function nearestMonster() {
   const m = me(); if (!m) return null;
-  return [...monsters.values()].filter(x => x.alive && dist(m, x) <= ATTACK_RANGE).sort((a, b) => dist(m, a) - dist(m, b))[0] || null;
+  return [...monsters.values()].filter(x => x.alive && dist(m, x) <= Math.max(styleNow().range, 90)).sort((a, b) => dist(m, a) - dist(m, b))[0] || null;
 }
 function tryAttack(mo) {
   const m = me(); if (!m || !mo?.alive) return;
-  if (dist(m, mo) <= ATTACK_RANGE) { sendMsg({ t: 'attack', id: mo.id }); pendingAttack = null; target = null; }
+  if (dist(m, mo) <= styleNow().range - 2) { sendMsg({ t: 'attack', id: mo.id }); pendingAttack = null; target = null; }
   else { pendingAttack = mo.id; target = { x: mo.x, y: mo.y }; }
 }
 function tryGather(n) {
@@ -546,13 +585,15 @@ window.addEventListener('keydown', e => {
   if (e.key === 'Enter' && !typing) { e.preventDefault(); $('chat-input').focus(); return; }
   if (e.key === 'Escape') {
     if (typing) $('chat-input').blur();
-    $('bag').classList.add('hidden'); $('visit').classList.add('hidden'); closeShop(); closeQuest();
+    $('bag').classList.add('hidden'); $('visit').classList.add('hidden'); $('skillwin').classList.add('hidden'); closeShop(); closeQuest();
     if (ghost) { ghost = null; room.layout = buildRoomLayout(room); renderDecor(); }
     return;
   }
   if (typing) return;
   if (KEYMAP[e.key]) { if (autoOn) setAuto(false); keys.add(e.key); target = null; pendingGather = pendingAttack = null; e.preventDefault(); return; }
   if (e.key === 't' || e.key === 'T') { toggleAuto(); return; }
+  if (e.key === 'k' || e.key === 'K') { toggleSkills(); return; }
+  if (/^[1-5]$/.test(e.key)) { const id = barSkills()[+e.key - 1]; if (id) castSkill(id); return; }
   if (e.key === 'e' || e.key === 'E') { const npc = nearNpc(); if (npc) openNpc(npc); else { const n = nearestNode(); if (n) tryGather(n); } }
   if (e.key === 'q' || e.key === 'Q') usePotion();
   if (e.key === ' ') { e.preventDefault(); const mo = nearestMonster(); if (mo) tryAttack(mo); }
@@ -652,7 +693,7 @@ function stepMe(dt, now) {
   if (pendingAttack != null) {
     const mo = monsters.get(pendingAttack);
     if (!mo?.alive) pendingAttack = null;
-    else { target = { x: mo.x, y: mo.y }; if (dist(m, mo) <= ATTACK_RANGE) tryAttack(mo); }
+    else { target = { x: mo.x, y: mo.y }; if (dist(m, mo) <= styleNow().range - 2) tryAttack(mo); }
   }
   if (pendingNpc && nearNpc(pendingNpc)) { const n = nearNpc(pendingNpc); pendingNpc = null; target = null; openNpc(n); }
   if (!$('shop').classList.contains('hidden') && !nearShop()) closeShop();
@@ -673,6 +714,197 @@ function stepMe(dt, now) {
     sendMsg({ t: 'move', x: Math.round(m.x * 10) / 10, y: Math.round(m.y * 10) / 10, moving: m.moving });
     lastSent = now; lastSentKey = key;
   }
+}
+
+// ───────── 스킬 ─────────
+const barSkills = () => skillsOf(profile.dept).filter(sk => sk.type === 'active' && (myStats.skills?.[sk.id] || 0) > 0).map(sk => sk.id).slice(0, 5);
+function castSkill(id) {
+  if (autoOn) { logLine([{ text: '자동 사냥 중에는 스킬도 알아서 써요.' }], 'sys'); return; }
+  const sk = SKILLS[id], now = performance.now();
+  if ((cdEnd[id] || 0) > now) return;
+  if ((myStats.mp ?? 0) < sk.mp) { float(me().x, me().y - 44, '마나 부족', '#9ec0ff', 800); return; }
+  let tgt = null;
+  if (sk.target === 'enemy') {
+    const m = me();
+    tgt = [...monsters.values()].filter(x => x.alive && dist(m, x) <= sk.range).sort((a, b) => dist(m, a) - dist(m, b))[0];
+    if (!tgt) { float(m.x, m.y - 44, '닿는 적이 없어요', '#ffe8a0', 900); return; }
+  }
+  sendMsg({ t: 'cast', id, target: tgt?.id });
+}
+function renderSkillBar() {
+  const bar = $('skillbar');
+  const ids = barSkills(), st = styleNow();
+  const key = ids.join(',') + '|' + profile.dept;
+  if (bar.dataset.key !== key) {
+    bar.dataset.key = key; bar.replaceChildren();
+    const mk = (cls, ico, k, nm, mp, onClick, id) => {
+      const b = document.createElement('button'); b.className = 'slot ' + cls; if (id) b.dataset.id = id;
+      b.title = nm;
+      const i = document.createElement('span'); i.className = 'ico'; i.textContent = ico;
+      const kb = document.createElement('b'); kb.textContent = k;
+      const n = document.createElement('span'); n.className = 'nm'; n.textContent = nm;
+      const c = document.createElement('i');
+      b.append(i, kb, n, c);
+      if (mp) { const sm = document.createElement('small'); sm.textContent = mp; b.append(sm); }
+      b.addEventListener('click', onClick);
+      bar.append(b);
+    };
+    mk('basic', st.kind === 'bolt' ? '✦' : st.kind === 'flask' ? '⚗️' : '👊', '␣', st.name, 0, () => { const mo = nearestMonster(); if (mo) tryAttack(mo); });
+    ids.forEach((id, i) => mk('', SKILLS[id].icon, String(i + 1), SKILLS[id].name, SKILLS[id].mp, () => castSkill(id), id));
+    if (!ids.length) { const tip = document.createElement('span'); tip.className = 'hint'; tip.textContent = '✨ 스킬 (K)에서 스킬을 배우면 여기에 생겨요'; bar.append(tip); }
+  }
+  updateSkillBar();
+}
+function updateSkillBar() {
+  const now = performance.now();
+  $('skillbar').querySelectorAll('.slot[data-id]').forEach(b => {
+    const sk = SKILLS[b.dataset.id], left = Math.max(0, (cdEnd[b.dataset.id] || 0) - now);
+    b.querySelector('i').style.height = `${Math.min(100, left / sk.cd * 100)}%`;
+    b.classList.toggle('nomp', (myStats.mp ?? 0) < sk.mp);
+  });
+}
+function toggleSkills() { $('skillwin').classList.toggle('hidden'); renderSkills(); }
+function renderSkills() {
+  const dept = profile.dept, st = STYLE[dept], s = myStats, lv = s.level || 1;
+  const top = $('sk-top'); top.replaceChildren();
+  const line = (html) => { const d = document.createElement('div'); d.append(...html); top.append(d); return d; };
+  const b = t => { const e = document.createElement('b'); e.textContent = t; return e; };
+  line([b(`${DEPT[dept].name} · ${st.role}`)]);
+  line([`기본 공격 「${st.name}」 · ${ELEMENTS[st.element].icon}${ELEMENTS[st.element].name} 속성 · ${st.desc}`]);
+  const chart = Object.entries(BEATS).map(([a, d]) => `${ELEMENTS[a].icon}${ELEMENTS[a].name}→${ELEMENTS[d].icon}${ELEMENTS[d].name}`).join('  ');
+  line([`속성 상성 (약점 1.5배): ${chart}`]);
+  line([`몬스터: 젤리 슬라임 ${ELEMENTS.water.icon}물 · 보라 버섯돌이 ${ELEMENTS.nature.icon}자연`]);
+  line([b(`스킬 포인트 ${s.points ?? 0}`), `  (레벨마다 1)  공격력 ${s.atk ?? '-'}`]);
+  const specs = SPECS[dept];
+  if (!s.spec) {
+    const box = document.createElement('div'); box.className = 'sk-specs';
+    specs.forEach(sp => {
+      const c = document.createElement('div'); c.className = 'sk-spec';
+      const n = document.createElement('b'); n.textContent = sp.name;
+      const d = document.createElement('div'); d.textContent = sp.desc;
+      const btn = document.createElement('button');
+      btn.textContent = lv >= SPEC_LEVEL ? '이 전공 고르기' : `Lv ${SPEC_LEVEL}부터`;
+      btn.disabled = lv < SPEC_LEVEL;
+      btn.addEventListener('click', () => { if (confirm(`${sp.name} 전공을 고를까요? (나중에 ${RESET_COST} G로 초기화할 수 있어요)`)) sendMsg({ t: 'spec', id: sp.id }); });
+      c.append(n, d, btn); box.append(c);
+    });
+    top.append(box);
+  } else line([`전공: `, b(specs.find(x => x.id === s.spec)?.name || s.spec)]);
+  const list = $('sk-list'); list.replaceChildren();
+  const save = { profile, level: lv, skills: s.skills || {}, spec: s.spec };
+  const groups = [[null, '기본 스킬'], ...specs.map(sp => [sp.id, `전공 · ${sp.name}`])];
+  groups.forEach(([spec, title]) => {
+    if (spec && s.spec && s.spec !== spec) return;
+    const h = document.createElement('div'); h.className = 'sk-head'; h.textContent = title; list.append(h);
+    skillsOf(dept).filter(sk => (sk.spec || null) === spec).forEach(sk => {
+      const rank = s.skills?.[sk.id] || 0, why = canLearn(save, sk.id);
+      const row = document.createElement('div'); row.className = 'drow' + (why && !rank ? ' lock' : '');
+      const pv = document.createElement('div'); pv.className = 'dpv emo'; pv.textContent = sk.icon;
+      const info = document.createElement('div'); info.className = 'dinfo';
+      const nm = document.createElement('b'); nm.textContent = `${sk.name} `;
+      const rk = document.createElement('span'); rk.className = rank ? 'have' : 'none'; rk.textContent = `${rank}/${SKILL_MAX}`;
+      const meta = document.createElement('small');
+      meta.textContent = `${sk.type === 'active' ? `MP ${sk.mp} · ${sk.cd / 1000}초` : '패시브'}${sk.element ? ` · ${ELEMENTS[sk.element].icon}${ELEMENTS[sk.element].name}` : ''} · Lv ${sk.lv}`;
+      const ds = document.createElement('small'); ds.textContent = sk.desc;
+      info.append(nm, rk, document.createElement('br'), meta, document.createElement('br'), ds);
+      const btns = document.createElement('div'); btns.className = 'dbtns';
+      const lb = document.createElement('button'); lb.textContent = rank ? '+1 올리기' : '배우기';
+      lb.disabled = !!why; lb.title = why || '';
+      lb.addEventListener('click', () => sendMsg({ t: 'learn', id: sk.id }));
+      btns.append(lb); row.append(pv, info, btns); list.append(row);
+    });
+  });
+  const reset = document.createElement('button'); reset.textContent = `스킬·전공 초기화 (${RESET_COST} G)`;
+  reset.style.cssText = 'margin:8px 4px;font-size:11px';
+  reset.addEventListener('click', () => { if (confirm(`${RESET_COST} G를 내고 스킬과 전공을 처음부터 다시 고를까요?`)) sendMsg({ t: 'resetSkills' }); });
+  list.append(reset);
+}
+$('skill-btn').addEventListener('click', toggleSkills);
+$('skill-close').addEventListener('click', () => $('skillwin').classList.add('hidden'));
+// 스킬 효과 그리기 준비
+function castFx(m, now) {
+  const caster = players.get(m.id), col = ELEMENTS[m.el]?.color || '#9ec0ff';
+  const cx = m.x, cy = m.y - 16;
+  const proj = (tx, ty, opt = {}) => fxs.push({ type: 'proj', x0: cx, y0: cy, tx, ty: ty - 8, color: col, t0: now, dur: opt.dur || 260, arc: !!opt.arc, size: opt.size || 5, ring: opt.ring || 0, ringColor: col });
+  switch (m.skill) {
+    case 'm_fireball': case 'a_bomb': case 'a_acid': proj(m.tx, m.ty, { arc: m.skill !== 'm_fireball', size: 6, ring: m.r }); break;
+    case 'm_frost': proj(m.tx, m.ty, { size: 4 }); break;
+    case 'm_meteor': fxs.push({ type: 'meteor', x: m.tx, y: m.ty, r: m.r, color: col, t0: now, dur: 520 }); break;
+    case 'm_chain': fxs.push({ type: 'zap', pts: [[m.x, m.y - 16], ...m.path.map(([x, y]) => [x, y - 8])], color: col, t0: now, dur: 380 }); break;
+    case 'm_missiles': (m.tos || []).forEach((id, i) => { const mo = monsters.get(id); if (mo) fxs.push({ type: 'proj', x0: cx + (i - 1.5) * 6, y0: cy - 6, to: id, color: col, t0: now + i * 70, dur: 260, size: 3, curve: (i % 2 ? 1 : -1) * 18 }); }); break;
+    case 'm_barrier': fxs.push({ type: 'ring', x: m.x, y: m.y - 14, r: 22, color: '#9ec0ff', t0: now, dur: 400 }); break;
+    case 'a_heal': fxs.push({ type: 'ring', x: m.x, y: m.y - 4, r: m.r, color: '#7dff8a', t0: now, dur: 500 }); break;
+    case 'a_cloud': proj(m.tx, m.ty, { arc: true, size: 5 }); clouds.push({ x: m.tx, y: m.ty, r: m.r, until: now + m.dur }); break;
+    case 'a_plague': (m.path || []).forEach(([x, y], i) => fxs.push({ type: 'ring', x, y: y - 4, r: 30, color: col, t0: now + i * 50, dur: 360 })); break;
+    case 'a_cluster': (m.path || []).forEach(([x, y], i) => fxs.push({ type: 'proj', x0: cx, y0: cy, tx: x, ty: y - 6, color: col, t0: now + i * 60, dur: 300, arc: true, size: 4, ring: m.r, ringColor: col })); break;
+    case 't_dash':
+      fxs.push({ type: 'beam', x0: m.x, y0: m.y - 10, x1: m.tx, y1: m.ty - 10, color: col, w: 8, t0: now, dur: 260 });
+      if (caster) { caster.x = caster.tx = m.tx; caster.y = caster.ty = m.ty; if (m.id === myId) target = null; }
+      break;
+    case 't_slam': fxs.push({ type: 'ring', x: m.x, y: m.y, r: m.r, color: '#c8a060', t0: now, dur: 380, thick: 6 }); fxs.push({ type: 'shake', t0: now, dur: 220 }); break;
+    case 't_overload': fxs.push({ type: 'ring', x: m.x, y: m.y - 14, r: 26, color: '#ffe04a', t0: now, dur: 420 }); break;
+    case 't_drone': fxs.push({ type: 'ring', x: m.x, y: m.y - 14, r: 18, color: '#7dff8a', t0: now, dur: 380 }); break;
+    case 't_railgun': fxs.push({ type: 'beam', x0: cx, y0: cy, x1: m.tx, y1: m.ty - 16, color: col, w: 6, t0: now, dur: 300 }); break;
+  }
+  if (caster && SKILLS[m.skill]) float(caster.x, caster.y - 48, SKILLS[m.skill].name, col, 900);
+}
+function drawFx(now) {
+  ctx.save();
+  for (const c of clouds) {
+    if (c.until < now) continue;
+    ctx.globalAlpha = 0.28 + 0.06 * Math.sin(now / 200);
+    ctx.fillStyle = '#5fce5a'; ctx.beginPath(); ctx.ellipse(c.x * S, c.y * S, c.r * S, c.r * 0.6 * S, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  clouds = clouds.filter(c => c.until > now);
+  ctx.globalAlpha = 1;
+  for (let i = fxs.length - 1; i >= 0; i--) {
+    const f = fxs[i], k = (now - f.t0) / f.dur;
+    if (k < 0) continue;
+    if (k >= 1) {
+      if (f.type === 'proj' && f.ring) fxs.push({ type: 'ring', x: f.lastX, y: f.lastY + 8, r: f.ring, color: f.ringColor || f.color, t0: now, dur: 320 });
+      if (f.type === 'meteor') fxs.push({ type: 'ring', x: f.x, y: f.y, r: f.r, color: f.color, t0: now, dur: 420, thick: 8 }, { type: 'shake', t0: now, dur: 260 });
+      fxs.splice(i, 1); continue;
+    }
+    ctx.strokeStyle = ctx.fillStyle = f.color || '#fff';
+    if (f.type === 'proj') {
+      let tx = f.tx, ty = f.ty;
+      if (f.to != null) { const mo = monsters.get(f.to); if (!mo) { fxs.splice(i, 1); continue; } tx = mo.x; ty = mo.y - 8; }
+      let x = f.x0 + (tx - f.x0) * k, y = f.y0 + (ty - f.y0) * k;
+      if (f.arc) y -= Math.sin(k * Math.PI) * 26;
+      if (f.curve) x += Math.sin(k * Math.PI) * f.curve;
+      f.lastX = x; f.lastY = y;
+      ctx.globalAlpha = 0.35; ctx.beginPath(); ctx.arc(x * S, y * S, f.size * 2.2, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1; ctx.fillRect(x * S - f.size, y * S - f.size, f.size * 2, f.size * 2);
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(x * S - f.size / 2, y * S - f.size / 2, f.size, f.size);
+    } else if (f.type === 'ring') {
+      ctx.globalAlpha = 1 - k; ctx.lineWidth = f.thick || 4;
+      ctx.beginPath(); ctx.ellipse(f.x * S, f.y * S, f.r * S * (0.4 + 0.6 * k), f.r * 0.6 * S * (0.4 + 0.6 * k), 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.globalAlpha = (1 - k) * 0.25; ctx.fill();
+    } else if (f.type === 'swipe') {
+      ctx.globalAlpha = 1 - k; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.arc(f.x * S, f.y * S, 14 * S * 0.6, -2.4 + k * 1.6, -0.6 + k * 1.6); ctx.stroke();
+    } else if (f.type === 'zap') {
+      ctx.globalAlpha = 1 - k * 0.7; ctx.lineWidth = 3;
+      ctx.beginPath();
+      f.pts.forEach(([x, y], j) => {
+        if (!j) { ctx.moveTo(x * S, y * S); return; }
+        const [px, py] = f.pts[j - 1];
+        for (let t = 1; t <= 4; t++) ctx.lineTo((px + (x - px) * t / 4 + (t < 4 ? (Math.random() - 0.5) * 8 : 0)) * S, (py + (y - py) * t / 4 + (t < 4 ? (Math.random() - 0.5) * 8 : 0)) * S);
+      });
+      ctx.stroke();
+    } else if (f.type === 'beam') {
+      ctx.globalAlpha = 1 - k; ctx.lineWidth = f.w * (1 - k * 0.5);
+      ctx.beginPath(); ctx.moveTo(f.x0 * S, f.y0 * S); ctx.lineTo(f.x1 * S, f.y1 * S); ctx.stroke();
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.stroke();
+    } else if (f.type === 'meteor') {
+      const y = f.y - 120 * (1 - k), x = f.x + 40 * (1 - k);
+      ctx.globalAlpha = 0.4; ctx.beginPath(); ctx.arc(x * S, y * S, 16, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1; ctx.fillRect(x * S - 7, y * S - 7, 14, 14);
+      ctx.globalAlpha = 0.3; ctx.beginPath(); ctx.ellipse(f.x * S, f.y * S, f.r * S * k, f.r * 0.6 * S * k, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
 }
 
 function checkZone(m, now) {
@@ -769,7 +1001,8 @@ function draw(now) {
   if (L.big) ctx.drawImage(L.ground, cam.x, cam.y, VIEW_W, VIEW_H, 0, 0, VIEW_W * S, VIEW_H * S);
   else ctx.drawImage(L.bg, 0, 0);
   ctx.save();
-  ctx.translate(-cam.x * S, -cam.y * S);
+  const shk = fxs.find(f => f.type === 'shake' && now - f.t0 < f.dur);
+  ctx.translate(-cam.x * S + (shk ? (Math.random() - 0.5) * 8 : 0), -cam.y * S + (shk ? (Math.random() - 0.5) * 6 : 0));
   const inView = (x, y, w, h) => x + w > cam.x - 4 && x < cam.x + VIEW_W + 4 && y + h > cam.y - 4 && y < cam.y + VIEW_H + 40;
   // 꾸미기 중: 바닥 가구 발밑 표시
   if (decor) {
@@ -784,12 +1017,18 @@ function draw(now) {
     ...[...monsters.values()].map(m => ({ z: m.y, kind: 'mon', m })),
     ...[...players.values()].map(p => ({ z: p.y + 0.5, kind: 'player', p })),
     ...npcsHere().map(n => ({ z: n.y, kind: 'npc', n })),
+    ...summons.filter(sm => sm.until > now).map(sm => ({ z: sm.y, kind: 'summon', sm })),
   ].sort((a, b) => a.z - b.z);
   for (const it of list) {
     if (it.kind === 'obj') {
       if (it.o.shadow) shadowAt(it.o.x + it.o.w / 2, it.o.z - 2, it.o.w / 2 - 3);
       ctx.drawImage(it.o.img || objImg(it.o.k, it.o.v), it.o.x * S, it.o.y * S);
       if (it.o.data && mine && Math.hypot(mine.x - (it.o.x + 11), mine.y - (it.o.y + 22)) < 90) signs.push(it.o);
+      continue;
+    }
+    if (it.kind === 'summon') {
+      const sm = it.sm; shadowAt(sm.x, sm.y, 6);
+      ctx.drawImage(TURRET_IMG, (sm.x - 8) * S, (sm.y - 21) * S);
       continue;
     }
     if (it.kind === 'npc') {
@@ -834,8 +1073,15 @@ function draw(now) {
       ctx.globalAlpha = m.alive ? 1 : 0.4;
       ctx.drawImage(c.img, (px - Math.floor(c.w / 2) + shake) * S, (py - c.h + 1 - hop) * S);
       ctx.globalAlpha = 1;
+      if (m.alive && m.st) {
+        if (m.st.includes('s')) { ctx.globalAlpha = 0.35; ctx.fillStyle = '#7ab8ff'; ctx.fillRect((px - c.w / 2) * S, (py - c.h + 1) * S, c.w * S, c.h * S); ctx.globalAlpha = 1; }
+        if (m.st.includes('p')) { ctx.fillStyle = '#7dff6a'; for (let b = 0; b < 3; b++) { const t = (now / 500 + b / 3) % 1; ctx.globalAlpha = 1 - t; ctx.fillRect((px - 5 + b * 5) * S, (py - c.h - t * 10) * S, 5, 5); } ctx.globalAlpha = 1; }
+        if (m.st.includes('t')) { ctx.font = '14px Galmuri11, monospace'; ctx.fillStyle = '#ffe04a'; ctx.fillText('★', (px - 6 + Math.sin(now / 120) * 5) * S, (py - c.h - 4) * S); }
+      }
       if (m.alive && (m.hp < m.maxHp || (mine && dist(mine, m) <= ATTACK_RANGE))) {
         bar(px * S, (py - c.h - 4) * S, 48, m.hp / m.maxHp, '#ff6b6b');
+        const el = ELEMENTS[MONSTERS[m.kind]?.element];
+        if (el) { ctx.font = '12px Galmuri11, monospace'; ctx.fillText(el.icon, px * S - 46, (py - c.h - 2) * S); }
         if (m.lv > 1) { ctx.font = '11px Galmuri11, monospace'; ctx.fillStyle = '#ffe8a0'; ctx.strokeStyle = '#1a1020'; ctx.lineWidth = 3; ctx.strokeText(`Lv${m.lv}`, px * S + 28, (py - c.h - 2) * S); ctx.fillText(`Lv${m.lv}`, px * S + 28, (py - c.h - 2) * S); }
       }
       continue;
@@ -846,6 +1092,11 @@ function draw(now) {
     if (p.hurtUntil > now && Math.floor(now / 60) % 2) ctx.globalAlpha = 0.5;
     ctx.drawImage(p.img, (px - ANCHOR_X) * S, (py - ANCHOR_Y - bounce) * S);
     ctx.globalAlpha = 1;
+    if (p.b) {
+      if (p.b.includes('s')) { ctx.strokeStyle = 'rgba(158,192,255,0.8)'; ctx.fillStyle = 'rgba(158,192,255,0.15)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(px * S, (py - 16) * S, 17 * S, 21 * S, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke(); }
+      if (p.b.includes('o')) { ctx.fillStyle = '#ffe04a'; for (let b = 0; b < 4; b++) { const a = now / 150 + b * 1.57; ctx.fillRect((px + Math.cos(a) * 14) * S - 3, (py - 16 + Math.sin(a) * 18) * S - 3, 6, 6); } }
+      if (p.b.includes('d')) { const a = now / 300; ctx.fillStyle = '#9aa0a8'; ctx.fillRect((px + Math.cos(a) * 18) * S - 6, (py - 36 + Math.sin(a * 2) * 3) * S - 3, 12, 6); ctx.fillStyle = '#7dff8a'; ctx.fillRect((px + Math.cos(a) * 18) * S - 2, (py - 36 + Math.sin(a * 2) * 3) * S - 1, 4, 4); }
+    }
   }
   // 출구 표시
   ctx.font = '12px Galmuri11, monospace'; ctx.textBaseline = 'middle';
@@ -863,7 +1114,8 @@ function draw(now) {
     ctx.fillStyle = 'rgba(20,24,48,0.75)'; roundRect(x - w / 2, y - 9, w, 18, 6); ctx.fill();
     ctx.fillStyle = '#ffe8a0'; ctx.fillText(t, x - w / 2 + 6, y);
   });
-  // 마법 탄
+  drawFx(now);
+  // (옛 마법 탄)
   for (let i = bolts.length - 1; i >= 0; i--) {
     const b = bolts[i], to = monsters.get(b.to);
     const k = (now - b.t0) / b.dur;
@@ -936,6 +1188,7 @@ function frame(now) {
   players.forEach(p => { if (p.id !== myId || autoOn) { p.x += (p.tx - p.x) * k; p.y += (p.ty - p.y) * k; } });
   monsters.forEach(m => { m.x += (m.tx - m.x) * k; m.y += (m.ty - m.y) * k; });
   $('hud-clock').textContent = hhmm(Date.now());
+  if (now - (frame.sb || 0) > 100) { frame.sb = now; updateSkillBar(); }
   draw(now);
   requestAnimationFrame(frame);
 }

@@ -48,7 +48,26 @@
   .bars { display:flex; align-items:center; gap:6px; font-size:11px; }
   .gauge { display:inline-block; width:90px; height:9px; background:#3a2a3a; border:2px solid #0b0f1c; position:relative; }
   .gauge i { position:absolute; inset:0 auto 0 0; display:block; }
-  .gauge.hp i { background:#e8506a; } .gauge.exp i { background:#f0c45c; }
+  .gauge.hp i { background:#e8506a; } .gauge.exp i { background:#f0c45c; } .gauge.mp i { background:#4a8cf0; }
+  .gauge.mp { width:70px; }
+  .skillbar { display:flex; gap:6px; margin:6px 0 2px; flex-wrap:wrap; }
+  .slot { position:relative; width:58px; height:52px; background:#1c2140; border:3px solid #4a4f80; color:#fff; padding:0; overflow:hidden; font-family:inherit; cursor:pointer; }
+  .slot .ico { font-size:20px; display:block; margin-top:4px; }
+  .slot b { position:absolute; left:3px; top:1px; font-size:10px; color:#ffe8a0; }
+  .slot small { position:absolute; right:3px; bottom:1px; font-size:9px; color:#9ec0ff; }
+  .slot .nm { position:absolute; left:0; right:0; bottom:1px; font-size:9px; color:#d8dcff; white-space:nowrap; overflow:hidden; text-overflow:clip; }
+  .slot i { position:absolute; left:0; right:0; bottom:0; background:rgba(10,8,20,0.72); height:0; }
+  .slot.nomp { border-color:#803a4a; } .slot.nomp .ico { opacity:.45; }
+  .slot.basic { border-color:#8a7a3a; }
+  .skillwin { width:min(460px, 92%); }
+  .sk-top { padding:8px 10px; font-size:12px; line-height:1.55; border-bottom:2px solid #e0cba0; }
+  .sk-top .el { display:inline-block; margin-right:6px; }
+  .sk-specs { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:6px; }
+  .sk-spec { background:#fffaf0; border:2px solid #b89a60; padding:6px; font-size:11px; }
+  .sk-spec b { font-size:13px; } .sk-spec button { margin-top:4px; font-size:11px; background:#b8475f; color:#fff; border:2px solid #6a2030; padding:2px 6px; }
+  .sk-head { font-size:12px; font-weight:bold; padding:4px 2px 0; color:#6a3a28; }
+  .drow.lock { opacity:.55; }
+  .dpv.emo { font-size:26px; }
   .gauge.exp { width:70px; }
   .btns { gap:6px !important; }
   .bag { position:absolute; right:10px; top:10px; width:min(300px, 80%); background:var(--paper); color:var(--paper-ink); border:4px solid #5a3a28; box-shadow:4px 4px 0 #0b0f1c; }
@@ -159,12 +178,13 @@
       <div><span id="hud-clock"></span>&nbsp;<span style="color:var(--gold)" id="loc">기숙사 공용실</span></div>
       <div class="bars">
         <span class="lbl">HP</span><span class="gauge hp"><i id="hp-fill"></i></span><span class="num" id="hp-text">30/30</span>
+        <span class="lbl">MP</span><span class="gauge mp"><i id="mp-fill"></i></span><span class="num" id="mp-text">20/20</span>
         <span class="lbl">Lv.<b id="lv">1</b></span><span class="gauge exp"><i id="exp-fill"></i></span>
       </div>
     </div>
     <div>접속 <b id="hud-online">1</b>명</div>
     <div>🪙 <b id="gold">0</b> G</div>
-    <div class="btns"><button id="auto-btn" class="hidden">⚔ 자동 사냥 (T)</button><button id="bag-btn">가방 (I)</button><button id="visit-btn">방 놀러가기</button><button id="decor-btn" class="hidden">🪑 방 꾸미기</button><button id="edit">캐릭터 바꾸기</button></div>
+    <div class="btns"><button id="auto-btn" class="hidden">⚔ 자동 사냥 (T)</button><button id="skill-btn">✨ 스킬 (K)</button><button id="bag-btn">가방 (I)</button><button id="visit-btn">방 놀러가기</button><button id="decor-btn" class="hidden">🪑 방 꾸미기</button><button id="edit">캐릭터 바꾸기</button></div>
   </div>
   <div class="main">
   <div>
@@ -188,11 +208,17 @@
       <div class="bag-head"><b>🌙 다녀오셨어요!</b><button id="idle-close">확인 ✕</button></div>
       <div class="idle-body" id="idle-body"></div>
     </div>
+    <div class="bag shop skillwin hidden" id="skillwin">
+      <div class="bag-head"><b>✨ 스킬 · 전공</b><button id="skill-close">닫기 ✕</button></div>
+      <div class="sk-top" id="sk-top"></div>
+      <div class="dlist slist" id="sk-list"></div>
+    </div>
     <div class="bag hidden" id="bag">
       <div class="bag-head"><b>가방</b><button id="bag-close">닫기 ✕</button></div>
       <div class="bag-grid" id="bag-grid"></div>
     </div>
   </div>
+  <div class="skillbar" id="skillbar"></div>
   <div class="hint" id="hint">바닥을 클릭하거나 WASD·방향키로 움직여요 · Enter로 채팅</div>
   </div>
   <div class="side">

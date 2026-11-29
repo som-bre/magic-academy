@@ -22,8 +22,8 @@ export const NODE_KINDS = {
 
 // 몬스터: drops = [아이템, 최소, 최대, 확률]
 export const MONSTERS = {
-  slime: { name: '젤리 슬라임', hp: 10, dmg: 2, speed: 16, exp: 5, gold: [2, 4], drops: [['jelly', 1, 1, 1]], respawn: 12 },
-  shroom: { name: '보라 버섯돌이', hp: 16, dmg: 3, speed: 12, exp: 8, gold: [4, 7], drops: [['spore', 1, 1, 1], ['mushroom', 1, 1, 0.3]], respawn: 18 },
+  slime: { name: '젤리 슬라임', element: 'water', hp: 10, dmg: 2, speed: 16, exp: 5, gold: [2, 4], drops: [['jelly', 1, 1, 1]], respawn: 12 },
+  shroom: { name: '보라 버섯돌이', element: 'nature', hp: 16, dmg: 3, speed: 12, exp: 8, gold: [4, 7], drops: [['spore', 1, 1, 1], ['mushroom', 1, 1, 0.3]], respawn: 18 },
 };
 
 export const GATHER_MS = 1200;

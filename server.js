@@ -14,6 +14,7 @@ import {
   QUESTS_MAIN, QUESTS_DAILY, DAILY_COUNT, NPC_RANGE,
 } from './art/maps.js';
 import { zoneAt } from './art/world.js';
+import { STYLE, SKILLS, SPECS, SPEC_LEVEL, elemMult, rankMult, canLearn, skillPoints, spentPoints, RESET_COST } from './art/skills.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const PORT = Number(process.env.PORT) || 4300;
@@ -99,6 +100,7 @@ const world = {};
 for (const [id, m] of Object.entries(MAPS)) {
   if (id === 'room') continue;
   world[id] = {
+    effects: [], summons: [],
     nodes: (m.nodes || []).map((n, i) => ({ id: i, kind: n.kind, x: n.x, y: n.y, alive: true, respawnAt: 0 })),
     monsters: (m.monsters || []).map((sp, i) => spawnMonster(id, { id: i, kind: sp.kind, zone: sp.zone, lv: sp.lv || 1 })),
   };
@@ -147,9 +149,24 @@ function toAll(msg) {
   for (const p of players.values()) if (p.ws.readyState === 1) p.ws.send(s);
 }
 const pub = p => ({ id: p.id, x: p.x, y: p.y, moving: p.moving, profile: p.profile });
+const rankOf = (p, id) => p.save.skills?.[id] || 0;
+const styleOf = p => STYLE[p.profile.dept] || STYLE.magic;
+function recalc(p) {
+  const st = styleOf(p), lv = p.save.level;
+  p.maxHp = Math.round((30 + (lv - 1) * 5) * st.hp * (1 + 0.1 * rankOf(p, 't_plating')));
+  p.maxMp = Math.round((20 + (lv - 1) * 4) * st.mp);
+  p.hp = Math.min(p.hp ?? p.maxHp, p.maxHp); p.mp = Math.min(p.mp ?? p.maxMp, p.maxMp);
+}
+const atkOf = p => (2 + p.save.level * 1.15) * (p.overloadUntil > Date.now() ? 1.3 : 1);
 const stats = p => {
   const s = p.save;
-  return { t: 'stats', hp: p.hp, maxHp: p.maxHp, level: s.level, exp: s.exp, next: expToNext(s.level), gold: s.gold, inv: s.inv, furn: s.furn, rid: s.rid };
+  const now = Date.now();
+  return {
+    t: 'stats', hp: Math.ceil(p.hp), maxHp: p.maxHp, mp: Math.floor(p.mp), maxMp: p.maxMp, level: s.level, exp: s.exp, next: expToNext(s.level), gold: s.gold, inv: s.inv, furn: s.furn, rid: s.rid,
+    skills: s.skills || {}, spec: s.spec || null, points: skillPoints(s.level) - spentPoints(s.skills), atk: Math.round(atkOf(p) * 10) / 10,
+    cds: Object.fromEntries(Object.entries(p.cds || {}).filter(([, t]) => t > now).map(([k, t]) => [k, t - now])),
+    shield: p.shield && p.shield.until > now ? Math.round(p.shield.amt) : 0,
+  };
 };
 const maxHpOf = level => 30 + (level - 1) * 5;
 
@@ -165,15 +182,24 @@ function snapshot(p) {
     players: [...players.values()].filter(o => o.map === p.map).map(pub),
     nodes: w ? w.nodes.map(n => ({ id: n.id, kind: n.kind, x: n.x, y: n.y, alive: n.alive })) : [],
     monsters: w ? w.monsters.map(m => ({ id: m.id, kind: m.kind, lv: m.lv, x: m.x, y: m.y, hp: m.hp, maxHp: m.maxHp, alive: m.alive })) : [],
+    summons: w ? w.summons.map(pubSummon) : [],
+    clouds: w ? w.effects.filter(e => e.kind === 'cloud').map(e => ({ x: e.x, y: e.y, r: e.r, left: e.until - Date.now() })) : [],
   };
 }
 function moveTo(p, mapId, at) {
+  if (p.map) dropSummons(p);
   if (p.map) toMap(p.map, { t: 'leave', id: p.id }, p);
   p.map = mapId; p.x = at.x; p.y = at.y; p.moving = false; p.gathering = null;
   if (mapDef(mapId).safe) p.hp = p.maxHp;
   send(p.ws, snapshot(p));
   sync(p);
   toMap(mapId, { t: 'join', player: pub(p) }, p);
+}
+function dropSummons(p) {
+  const w = world[p.map];
+  if (!w || !w.summons.some(s => s.owner === p.id)) return;
+  w.summons = w.summons.filter(s => s.owner !== p.id);
+  toMap(p.map, { t: 'summons', list: w.summons.map(pubSummon) });
 }
 function give(p, drops) {
   const got = [];
@@ -186,28 +212,167 @@ function give(p, drops) {
   markDirty();
   return got;
 }
-function attack(me, mon, now) {
-  if (!mon || !mon.alive || now < me.nextAttack || dist(me, mon) > ATTACK_RANGE) return false;
-  const save = me.save;
-  me.nextAttack = now + ATTACK_COOLDOWN;
-  const dmg = 2 + save.level + randi(0, 2);
+// ═════════ 전투 ═════════
+const monstersNear = (mapId, x, y, r) => (world[mapId]?.monsters || []).filter(m => m.alive && Math.hypot(m.x - x, m.y - y) <= r);
+function hitMonster(p, mon, base, element, now, opt = {}) {
+  if (!mon?.alive) return;
+  const def = MONSTERS[mon.kind];
+  let mult = elemMult(element, def.element);
+  const weak = mult > 1, resist = mult < 1;
+  if (weak) mult += 0.15 * rankOf(p, 'm_attune');
+  const dmg = Math.max(1, Math.round(base * mult * (0.9 + Math.random() * 0.2)));
   mon.hp -= dmg;
-  mon.target = me.id;
-  toMap(me.map, { t: 'bolt', from: me.id, to: mon.id, dmg, color: DEPT[me.profile.dept].color });
-  if (mon.hp <= 0) {
-    const def = MONSTERS[mon.kind];
-    mon.alive = false; mon.hp = 0; mon.respawnAt = now + def.respawn * 1000; mon.target = null;
-    const [g0, g1] = monGold(def, mon.lv), exp = monExp(def, mon.lv);
-    const gold = randi(g0, g1);
-    save.gold += gold;
-    const got = give(me, def.drops);
-    addExp(me, exp);
-    questEvent(me, 'kill', mon.kind);
-    toMap(me.map, { t: 'kill', id: mon.id, by: me.id });
-    send(me.ws, { t: 'loot', items: got, gold, exp, from: def.name });
-    sync(me);
-  }
+  mon.target = p.id;
+  if (opt.slow) mon.slowUntil = now + opt.slow;
+  if (opt.stun) mon.stunUntil = now + opt.stun;
+  if (opt.poison) mon.poison = { until: now + opt.poison, dps: opt.poisonDps, owner: p.id, next: now + 500 };
+  toMap(p.map, { t: 'hit', id: mon.id, dmg, el: element || null, weak, resist, dot: !!opt.dot });
+  if (mon.hp <= 0) killMonster(p, mon, now);
+}
+function killMonster(me, mon, now) {
+  const def = MONSTERS[mon.kind], save = me.save;
+  mon.alive = false; mon.hp = 0; mon.respawnAt = now + def.respawn * 1000; mon.target = null; mon.poison = null;
+  const [g0, g1] = monGold(def, mon.lv), exp = monExp(def, mon.lv);
+  const gold = randi(g0, g1);
+  save.gold += gold;
+  const got = give(me, def.drops);
+  addExp(me, exp);
+  questEvent(me, 'kill', mon.kind);
+  toMap(me.map, { t: 'kill', id: mon.id, by: me.id });
+  send(me.ws, { t: 'loot', items: got, gold, exp, from: def.name });
+  sync(me);
+}
+const poisonDpsOf = (p, base) => base * (1 + 0.25 * rankOf(p, 'a_virulent'));
+const volatile = p => 1 + 0.15 * rankOf(p, 'a_volatile');
+// 기본 공격: 학부마다 다르다 (마력탄 / 플라스크 / 건틀릿)
+function attack(me, mon, now) {
+  const st = styleOf(me);
+  if (!mon || !mon.alive || now < me.nextAttack || dist(me, mon) > st.range) return false;
+  me.nextAttack = now + st.cd / (me.overloadUntil > now ? 1.5 : 1);
+  const base = atkOf(me) * st.mult * (1 + 0.08 * rankOf(me, 'm_flow'));
+  toMap(me.map, { t: 'shot', from: me.id, kind: st.kind, to: mon.id, el: st.element });
+  if (st.kind === 'flask') {
+    for (const m of monstersNear(me.map, mon.x, mon.y, st.splash * volatile(me)))
+      hitMonster(me, m, base * (m === mon ? 1 : 0.6), st.element, now, { poison: 2500, poisonDps: poisonDpsOf(me, atkOf(me) * st.poison) });
+  } else hitMonster(me, mon, base, st.element, now);
   return true;
+}
+function nearestMonster(p, range, near = p) {
+  return monstersNear(p.map, near.x, near.y, range).sort((a, b) => dist(near, a) - dist(near, b))[0] || null;
+}
+// 스킬 쓰기
+function cast(p, id, targetId, now) {
+  const sk = SKILLS[id], rank = rankOf(p, id);
+  if (!sk || sk.type !== 'active' || !rank || sk.dept !== p.profile.dept) return false;
+  if ((p.cds[id] || 0) > now) return false;
+  if (p.mp < sk.mp) { send(p.ws, { t: 'system', text: '마나가 모자라요.' }); return false; }
+  if (mapDef(p.map).safe && sk.target !== 'self') return false;
+  let tgt = null;
+  if (sk.target === 'enemy') {
+    tgt = world[p.map]?.monsters[targetId | 0];
+    if (!tgt?.alive || dist(p, tgt) > sk.range) tgt = nearestMonster(p, sk.range);
+    if (!tgt) { send(p.ws, { t: 'system', text: '닿는 곳에 적이 없어요.' }); return false; }
+  }
+  p.mp -= sk.mp; p.cds[id] = now + sk.cd;
+  const atk = atkOf(p), rm = rankMult(rank), el = sk.element;
+  const fx = { t: 'cast', id: p.id, skill: id, el, x: p.x, y: p.y };
+  const aoe = (x, y, r, mult, opt) => { for (const m of monstersNear(p.map, x, y, r)) hitMonster(p, m, atk * mult * rm, el, now, opt); };
+  switch (id) {
+    case 'm_fireball': case 'm_meteor': case 'a_bomb':
+      { const r = sk.r * (id === 'a_bomb' ? volatile(p) : 1), mult = sk.mult * (id === 'a_bomb' ? 1 + 0.1 * rankOf(p, 'a_volatile') : 1);
+        aoe(tgt.x, tgt.y, r, mult); Object.assign(fx, { tx: tgt.x, ty: tgt.y, r }); } break;
+    case 'm_frost':
+      hitMonster(p, tgt, atk * sk.mult * rm, el, now, { slow: sk.slow }); Object.assign(fx, { tx: tgt.x, ty: tgt.y }); break;
+    case 'm_chain': {
+      const hits = [tgt]; let cur = tgt;
+      for (let i = 1; i < sk.chain + rank - 1; i++) {
+        const nx = monstersNear(p.map, cur.x, cur.y, 64).filter(m => !hits.includes(m)).sort((a, b) => dist(cur, a) - dist(cur, b))[0];
+        if (!nx) break; hits.push(nx); cur = nx;
+      }
+      hits.forEach((m, i) => hitMonster(p, m, atk * sk.mult * rm * Math.pow(0.88, i), el, now));
+      fx.path = hits.map(m => [Math.round(m.x), Math.round(m.y)]); break;
+    }
+    case 'm_missiles': {
+      const ms = monstersNear(p.map, p.x, p.y, sk.range).sort((a, b) => dist(p, a) - dist(p, b));
+      const n = sk.count + rank - 1, tos = [];
+      for (let i = 0; i < n; i++) { const m = ms[i % ms.length]; tos.push(m.id); hitMonster(p, m, atk * sk.mult * rm, el, now); }
+      fx.tos = tos; break;
+    }
+    case 'm_barrier':
+      p.shield = { amt: 12 + 6 * rank + p.save.level * 2, until: now + 8000 }; break;
+    case 'a_acid': {
+      const r = sk.r * volatile(p);
+      aoe(tgt.x, tgt.y, r, sk.mult, { poison: sk.poison + 1000 * rankOf(p, 'a_virulent'), poisonDps: poisonDpsOf(p, atk * 0.35 * rm) });
+      Object.assign(fx, { tx: tgt.x, ty: tgt.y, r }); break;
+    }
+    case 'a_heal': {
+      const amt = sk.heal + 0.05 * (rank - 1);
+      const healed = [];
+      for (const o of players.values()) if (o.map === p.map && dist(o, p) <= sk.r) { const before = o.hp; o.hp = Math.min(o.maxHp, o.hp + o.maxHp * amt); healed.push(o.id); toMap(p.map, { t: 'fx', kind: 'heal', id: o.id, amount: Math.round(o.hp - before) }); if (o !== p) sync(o); }
+      fx.r = sk.r; break;
+    }
+    case 'a_cloud': {
+      const w = world[p.map];
+      w.effects.push({ kind: 'cloud', owner: p.id, x: tgt.x, y: tgt.y, r: sk.r * volatile(p), until: now + sk.dur, next: now, dmg: atk * sk.mult * rm * (1 + 0.25 * rankOf(p, 'a_virulent')) });
+      Object.assign(fx, { tx: tgt.x, ty: tgt.y, r: sk.r * volatile(p), dur: sk.dur }); break;
+    }
+    case 'a_plague': {
+      const poisoned = monstersNear(p.map, p.x, p.y, sk.r).filter(m => m.poison && m.poison.until > now);
+      for (const m of poisoned) {
+        for (const o of monstersNear(p.map, m.x, m.y, 30)) o.poison = { until: now + 3000, dps: poisonDpsOf(p, atk * 0.35 * rm), owner: p.id, next: now + 500 };
+        hitMonster(p, m, atk * sk.mult * rm, el, now);
+      }
+      fx.path = poisoned.map(m => [Math.round(m.x), Math.round(m.y)]); fx.r = sk.r; break;
+    }
+    case 'a_cluster': {
+      const r = sk.r * volatile(p), pts = [];
+      for (let i = 0; i < sk.count; i++) { const a = i / sk.count * Math.PI * 2 + Math.random(); const x = tgt.x + Math.cos(a) * 18, y = tgt.y + Math.sin(a) * 12; pts.push([Math.round(x), Math.round(y)]); aoe(x, y, r, sk.mult); }
+      Object.assign(fx, { path: pts, r }); break;
+    }
+    case 't_dash': {
+      const d = dist(p, tgt), stop = Math.max(0, d - 16), ux = (tgt.x - p.x) / (d || 1), uy = (tgt.y - p.y) / (d || 1);
+      const sx = p.x, sy = p.y;
+      for (let k = 0; k < stop; k += 2) { if (blockedOn(p.map, p.x + ux * 2, p.y + uy * 2)) break; p.x += ux * 2; p.y += uy * 2; }
+      for (const m of monstersNear(p.map, (sx + p.x) / 2, (sy + p.y) / 2, stop / 2 + 20)) {
+        const t = Math.max(0, Math.min(1, ((m.x - sx) * ux + (m.y - sy) * uy) / (stop || 1)));
+        if (Math.hypot(m.x - (sx + ux * stop * t), m.y - (sy + uy * stop * t)) <= 22) hitMonster(p, m, atk * sk.mult * rm, el, now);
+      }
+      Object.assign(fx, { x: sx, y: sy, tx: p.x, ty: p.y }); break;
+    }
+    case 't_turret': {
+      const w = world[p.map], up = rankOf(p, 't_upgrade');
+      const mine = w.summons.filter(s => s.owner === p.id);
+      if (mine.length >= (up >= 3 ? 2 : 1)) w.summons.splice(w.summons.indexOf(mine[0]), 1);
+      const sm = { id: ++summonSeq, owner: p.id, x: Math.round(p.x + 14), y: Math.round(p.y + 2), until: now + sk.dur + 3000 * up, next: now + 400, dmg: atk * sk.mult * rm * (1 + 0.25 * up) };
+      w.summons.push(sm);
+      toMap(p.map, { t: 'summons', list: w.summons.map(pubSummon) }); break;
+    }
+    case 't_slam':
+      aoe(p.x, p.y, sk.r, sk.mult, { stun: sk.stun }); fx.r = sk.r; break;
+    case 't_overload': p.overloadUntil = now + sk.dur; break;
+    case 't_drone': p.droneUntil = now + sk.dur; p.droneNext = now + 1000; break;
+    case 't_railgun': {
+      const d = dist(p, tgt) || 1, ux = (tgt.x - p.x) / d, uy = (tgt.y - p.y) / d, L = sk.range;
+      for (const m of monstersNear(p.map, p.x, p.y, L + 10)) {
+        const t = (m.x - p.x) * ux + (m.y - p.y) * uy;
+        if (t >= 0 && t <= L && Math.abs((m.x - p.x) * uy - (m.y - p.y) * ux) <= 12) hitMonster(p, m, atk * sk.mult * rm, el, now);
+      }
+      Object.assign(fx, { tx: p.x + ux * L, ty: p.y + uy * L }); break;
+    }
+  }
+  toMap(p.map, fx);
+  sync(p);
+  return true;
+}
+let summonSeq = 0;
+const pubSummon = s => ({ id: s.id, owner: s.owner, x: s.x, y: s.y, left: s.until - Date.now() });
+// 몬스터가 학생을 때릴 때: 장갑, 보호막
+function hurtPlayer(tgt, dmg, now) {
+  const armor = (styleOf(tgt).armor || 0) + 0.08 * rankOf(tgt, 't_plating');
+  let d = Math.max(1, Math.round(dmg * (1 - armor)));
+  if (tgt.shield && tgt.shield.until > now && tgt.shield.amt > 0) { const ab = Math.min(tgt.shield.amt, d); tgt.shield.amt -= ab; d -= ab; }
+  tgt.hp -= d;
+  return d;
 }
 
 // ── 자동 사냥 (방치): 켠 자리 근처에서 서버가 대신 싸우고 채집한다 ──
@@ -248,7 +413,7 @@ function autoStep(p, now) {
     if (t) A.checkAt = now + 2000;
   }
   const goal = t ? { x: t.ref.x, y: t.ref.y + (t.kind === 'node' ? 8 : 0) } : { x: A.ax, y: A.ay };
-  const reach = t ? (t.kind === 'mon' ? ATTACK_RANGE * 0.6 : GATHER_RANGE - 6) : 12;
+  const reach = t ? (t.kind === 'mon' ? styleOf(p).range * 0.75 : GATHER_RANGE - 6) : 12;
   const d = Math.hypot(goal.x - p.x, goal.y - p.y);
   if (d > reach) {
     const step = AUTO_SPEED * DT, vx = (goal.x - p.x) / d * step, vy = (goal.y - p.y) / d * step;
@@ -265,12 +430,24 @@ function autoStep(p, now) {
   }
   p.moving = false;
   if (!t) return;
-  if (t.kind === 'mon') attack(p, t.ref, now);
+  if (t.kind === 'mon') { autoSkill(p, t.ref, now) || attack(p, t.ref, now); }
   else if (dist(p, t.ref) <= GATHER_RANGE + 4) {
     p.gathering = { node: t.ref, until: now + GATHER_MS };
     toMap(p.map, { t: 'fx', kind: 'gather', id: p.id, node: t.ref.id, ms: GATHER_MS });
     A.target = null;
   }
+}
+
+// 자동 사냥 중 스킬: 체력이 낮으면 회복·보호, 아니면 가장 센 공격 스킬
+function autoSkill(p, mon, now) {
+  const ready = Object.keys(p.save.skills || {}).filter(id => SKILLS[id]?.type === 'active' && (p.cds[id] || 0) <= now && p.mp >= SKILLS[id].mp);
+  if (!ready.length) return false;
+  const low = p.hp < p.maxHp * 0.55;
+  const pick = ready.find(id => low && ['a_heal', 't_drone', 'm_barrier'].includes(id))
+    || ready.find(id => ['t_turret', 't_overload'].includes(id))
+    || ready.filter(id => SKILLS[id].mult && (SKILLS[id].target === 'around' ? dist(p, mon) <= (SKILLS[id].r || 40) : dist(p, mon) <= (SKILLS[id].range || 0)))
+      .sort((a, b) => SKILLS[b].mult - SKILLS[a].mult)[0];
+  return pick ? cast(p, pick, mon.id, now) : false;
 }
 
 // ── 방치 보상: 자동 사냥을 켠 채 나가면, 돌아왔을 때 그동안 잡은 만큼 받는다 ──
@@ -302,7 +479,7 @@ function addExp(p, n) {
   const s = p.save;
   s.exp += n;
   while (s.exp >= expToNext(s.level)) {
-    s.exp -= expToNext(s.level); s.level++; p.maxHp = maxHpOf(s.level); p.hp = p.maxHp;
+    s.exp -= expToNext(s.level); s.level++; recalc(p); p.hp = p.maxHp; p.mp = p.maxMp;
     toMap(p.map, { t: 'fx', kind: 'levelup', id: p.id });
     send(p.ws, { t: 'system', text: `레벨이 올랐어요! Lv.${s.level}` });
   }
@@ -395,8 +572,11 @@ wss.on('connection', ws => {
       save.profile = cleanProfile(m.profile); markDirty();
       me = {
         id: nextId++, ws, token, save, profile: save.profile, map: null, x: 0, y: 0, moving: false, lastChat: 0,
-        hp: maxHpOf(save.level), maxHp: maxHpOf(save.level), gathering: null, nextAttack: 0, warpAt: 0,
+        gathering: null, nextAttack: 0, warpAt: 0, cds: {}, shield: null, overloadUntil: 0, droneUntil: 0, droneNext: 0,
       };
+      save.skills ||= {}; save.spec ||= null;
+      if (Object.keys(save.skills).some(id => SKILLS[id]?.dept !== me.profile.dept)) { save.skills = {}; save.spec = null; } // 학부를 바꾸면 스킬은 처음부터
+      recalc(me); me.hp = me.maxHp; me.mp = me.maxMp;
       players.set(me.id, me);
       send(ws, { t: 'welcome', id: me.id, rid: save.rid });
       const s = MAPS.dorm.spawn;
@@ -523,6 +703,28 @@ wss.on('connection', ws => {
     } else if (m.t === 'attack') {
       if (me.auto) return;
       attack(me, world[me.map]?.monsters[m.id | 0], now);
+    } else if (m.t === 'cast') {
+      if (me.auto) return;
+      cast(me, String(m.id), m.target, now);
+    } else if (m.t === 'learn') {
+      const id = String(m.id), why = canLearn(save, id);
+      if (why) { send(ws, { t: 'system', text: why }); return; }
+      save.skills[id] = (save.skills[id] || 0) + 1; markDirty();
+      recalc(me);
+      send(ws, { t: 'system', text: `${SKILLS[id].name} ${save.skills[id]}단계를 배웠어요!` });
+      sync(me);
+    } else if (m.t === 'spec') {
+      const spec = (SPECS[me.profile.dept] || []).find(s => s.id === m.id);
+      if (!spec || save.spec || save.level < SPEC_LEVEL) return;
+      save.spec = spec.id; markDirty();
+      toAll({ t: 'system', text: `${me.profile.name} 님이 ${spec.name} 전공을 골랐어요!` });
+      sync(me);
+    } else if (m.t === 'resetSkills') {
+      if (save.gold < RESET_COST) { send(ws, { t: 'system', text: `초기화에는 ${RESET_COST} G가 필요해요.` }); return; }
+      save.gold -= RESET_COST; save.skills = {}; save.spec = null; markDirty();
+      recalc(me);
+      send(ws, { t: 'system', text: '스킬과 전공을 초기화했어요. 포인트를 다시 나눠 주세요.' });
+      sync(me);
     } else if (m.t === 'auto') {
       if (m.on && !mapDef(me.map).safe) startAuto(me);
       else stopAuto(me);
@@ -540,6 +742,7 @@ wss.on('connection', ws => {
       me.save.idle = { since: Date.now(), map: me.map, x: me.auto.ax, y: me.auto.ay, zone: z?.name };
       markDirty();
     }
+    dropSummons(me);
     players.delete(me.id);
     toMap(me.map, { t: 'leave', id: me.id });
     toAll({ t: 'system', text: `${me.profile.name} 님이 나갔어요.` });
@@ -550,7 +753,41 @@ wss.on('connection', ws => {
 const DT = 0.1;
 setInterval(() => {
   const now = Date.now();
-  for (const p of players.values()) if (p.auto) autoStep(p, now);
+  for (const p of players.values()) {
+    if (p.auto) autoStep(p, now);
+    // 마나 회복, 수리 드론
+    const before = Math.floor(p.mp);
+    p.mp = Math.min(p.maxMp, p.mp + (1 + p.maxMp * 0.05) * (1 + 0.3 * rankOf(p, 'm_flow')) * DT);
+    if (p.droneUntil > now && now >= p.droneNext) {
+      p.droneNext = now + 1000;
+      const b = p.hp; p.hp = Math.min(p.maxHp, p.hp + p.maxHp * SKILLS.t_drone.heal * rankMult(rankOf(p, 't_drone')));
+      if (p.hp > b) toMap(p.map, { t: 'fx', kind: 'heal', id: p.id, amount: Math.round(p.hp - b) });
+    }
+    if (Math.floor(p.mp) !== before || p.droneUntil > now) { p.syncAt ??= 0; if (now - p.syncAt > 500) { p.syncAt = now; send(p.ws, stats(p)); } }
+  }
+  for (const [mapId, w] of Object.entries(world)) {
+    // 독안개
+    w.effects = w.effects.filter(e => e.until > now);
+    for (const e of w.effects) {
+      if (now < e.next) continue;
+      e.next = now + 500;
+      const owner = players.get(e.owner);
+      if (!owner || owner.map !== mapId) { e.until = 0; continue; }
+      for (const m of monstersNear(mapId, e.x, e.y, e.r)) hitMonster(owner, m, e.dmg * 0.5, 'nature', now, { dot: true });
+    }
+    // 포탑
+    const before = w.summons.length;
+    w.summons = w.summons.filter(sm => sm.until > now && players.get(sm.owner)?.map === mapId);
+    if (w.summons.length !== before) toMap(mapId, { t: 'summons', list: w.summons.map(pubSummon) });
+    for (const sm of w.summons) {
+      if (now < sm.next) continue;
+      const owner = players.get(sm.owner), mon = nearestMonster({ map: mapId }, 96, sm);
+      if (!mon) continue;
+      sm.next = now + 800;
+      toMap(mapId, { t: 'shot', from: null, sx: sm.x, sy: sm.y - 12, kind: 'turret', to: mon.id, el: 'lightning' });
+      hitMonster(owner, mon, sm.dmg, 'lightning', now);
+    }
+  }
   for (const p of players.values()) {
     const g = p.gathering;
     if (!g || now < g.until) continue;
@@ -575,17 +812,29 @@ setInterval(() => {
       }
       if (!busy) continue;
       const def = MONSTERS[mon.kind];
+      // 독
+      if (mon.poison) {
+        if (mon.poison.until < now) mon.poison = null;
+        else if (now >= mon.poison.next) {
+          mon.poison.next = now + 500;
+          const owner = players.get(mon.poison.owner);
+          if (owner && owner.map === mapId) hitMonster(owner, mon, mon.poison.dps * 0.5, null, now, { dot: true });
+          else mon.poison = null;
+          if (!mon.alive) continue;
+        }
+      }
+      if (mon.stunUntil > now) { mon.vx = mon.vy = 0; mon.moving = false; continue; }
+      const slow = mon.slowUntil > now ? 0.5 : 1;
       const tgt = mon.target && players.get(mon.target);
       if (tgt && tgt.map === mapId) {
         const d = dist(mon, tgt);
         if (d > 120) mon.target = null;
-        else if (d > 10) { mon.vx = (tgt.x - mon.x) / d * def.speed * 1.4; mon.vy = (tgt.y - mon.y) / d * def.speed * 1.4; }
+        else if (d > 10) { mon.vx = (tgt.x - mon.x) / d * def.speed * 1.4 * slow; mon.vy = (tgt.y - mon.y) / d * def.speed * 1.4 * slow; }
         else {
           mon.vx = mon.vy = 0;
           if (now >= mon.nextHit) {
             mon.nextHit = now + 1100;
-            const dmg = monDmg(def, mon.lv);
-            tgt.hp -= dmg;
+            const dmg = hurtPlayer(tgt, monDmg(def, mon.lv), now);
             toMap(mapId, { t: 'fx', kind: 'hurt', id: tgt.id, dmg });
             if (tgt.hp <= 0) {
               tgt.hp = tgt.maxHp; mon.target = null;
@@ -614,14 +863,16 @@ setInterval(() => {
   const groups = new Map();
   for (const p of players.values()) { if (!groups.has(p.map)) groups.set(p.map, []); groups.get(p.map).push(p); }
   for (const [mapId, ps] of groups) {
-    const pl = ps.map(p => ({ id: p.id, x: p.x, y: p.y, moving: p.moving }));
+    const pl = ps.map(p => ({ id: p.id, x: p.x, y: p.y, moving: p.moving,
+      b: (p.shield && p.shield.until > now && p.shield.amt > 0 ? 's' : '') + (p.overloadUntil > now ? 'o' : '') + (p.droneUntil > now ? 'd' : '') }));
     const mons = (world[mapId]?.monsters || []).filter(m => m.alive);
     // 몬스터는 각자 화면 근처에 있는 것만 보낸다 (큰 맵)
     for (const p of ps) {
       send(p.ws, {
         t: 'state', online: players.size, players: pl,
         monsters: mons.filter(m => Math.abs(m.x - p.x) < 260 && Math.abs(m.y - p.y) < 200)
-          .map(m => ({ id: m.id, x: Math.round(m.x * 10) / 10, y: Math.round(m.y * 10) / 10, hp: m.hp, moving: m.moving })),
+          .map(m => ({ id: m.id, x: Math.round(m.x * 10) / 10, y: Math.round(m.y * 10) / 10, hp: m.hp, moving: m.moving,
+            st: (m.poison ? 'p' : '') + (m.slowUntil > now ? 's' : '') + (m.stunUntil > now ? 't' : '') })),
       });
     }
   }
