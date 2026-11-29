@@ -26,18 +26,12 @@ const SKIN_KO = { fair: '하얀', peach: '복숭아', tan: '구릿빛', deep: '�
 const store = {
   get() { try { return JSON.parse(localStorage.getItem('lumengard.profile')); } catch { return null; } },
   set(p) { try { localStorage.setItem('lumengard.profile', JSON.stringify(p)); } catch { /* 저장 못 해도 진행 */ } },
-  // 진행 상황을 불러오는 비밀 키 (이 브라우저에만 있음)
-  token() {
-    let t = null;
-    try { t = localStorage.getItem('lumengard.token'); } catch { /* 없음 */ }
-    if (!t || !/^[a-f0-9]{32}$/.test(t)) {
-      t = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
-      try { localStorage.setItem('lumengard.token', t); } catch { /* 이번 접속만 */ }
-    }
-    return t;
-  },
+  // 계정이 생기기 전에 이 기기에서 키우던 캐릭터의 키 (가입할 때 계정으로 옮긴다)
+  legacy() { try { const t = localStorage.getItem('lumengard.token'); return t && /^[a-f0-9]{32}$/.test(t) ? t : null; } catch { return null; } },
+  dropLegacy() { try { localStorage.removeItem('lumengard.token'); } catch { /* 무시 */ } },
+  session() { try { return localStorage.getItem('lumengard.session'); } catch { return null; } },
+  setSession(v) { try { if (v) localStorage.setItem('lumengard.session', v); else localStorage.removeItem('lumengard.session'); } catch { /* 무시 */ } },
 };
-const TOKEN = store.token();
 let profile = Object.assign({ name: '', dept: 'magic', style: 'long', hair: HAIR.indigo, eye: EYE.violet, skin: 'fair', ears: 'human' }, store.get() || {});
 
 function optButton(container, { label, selected, onClick, swatch, cls, child }) {
@@ -70,14 +64,75 @@ $('enter').addEventListener('click', () => {
   profile.name = $('name').value.trim();
   if (!profile.name) { $('name').focus(); $('name').placeholder = '이름이 필요해요!'; return; }
   store.set(profile);
-  startGame();
+  if (editRid) play(editRid, profile); else sendMsg({ t: 'charCreate', profile });
 });
-$('edit').addEventListener('click', () => {
-  if (ws) { ws.onclose = null; ws.close(); ws = null; }
-  $('game').classList.add('hidden'); $('create').classList.remove('hidden');
-  renderCreate();
-});
+$('create-back').addEventListener('click', () => showScreen('select'));
+$('edit').addEventListener('click', () => backToSelect());
 renderCreate();
+
+// ───────── 계정: 로그인 · 회원가입 · 캐릭터 선택 ─────────
+let account = null, editRid = null, currentRid = null, authMode = 'login';
+function showScreen(id) { ['auth', 'select', 'create', 'game'].forEach(s => $(s).classList.toggle('hidden', s !== id)); }
+function setAuthMode(mode) {
+  authMode = mode;
+  document.querySelectorAll('.atab').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
+  document.querySelectorAll('.reg-only').forEach(el => el.classList.toggle('hidden', mode !== 'register' || (el.id === 'legacy-row' && !legacyName())));
+  $('a-go').textContent = mode === 'login' ? '로그인 ✦' : '가입하기 ✦';
+  $('a-pass').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+  $('a-err').textContent = '';
+}
+const legacyName = () => (store.legacy() && store.get()?.name) || null;
+$('legacy-text').textContent = `이 기기에서 키우던 「${legacyName() || ''}」 캐릭터를 계정으로 옮기기`;
+document.querySelectorAll('.atab').forEach(b => b.addEventListener('click', () => setAuthMode(b.dataset.mode)));
+$('auth-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const user = $('a-user').value.trim(), pass = $('a-pass').value;
+  if (authMode === 'register' && pass !== $('a-pass2').value) { $('a-err').textContent = '비밀번호 확인이 달라요.'; return; }
+  if (!ws || ws.readyState !== 1) { $('a-err').textContent = '서버에 연결하는 중이에요. 잠시 후 다시 눌러 주세요.'; return; }
+  $('a-err').textContent = '확인하는 중…';
+  sendMsg({ t: 'auth', mode: authMode, user, pass, legacy: authMode === 'register' && $('a-legacy').checked ? store.legacy() : undefined });
+});
+$('logout').addEventListener('click', () => {
+  sendMsg({ t: 'logout', session: store.session() });
+  store.setSession(null); account = null; setAuthMode('login'); showScreen('auth');
+});
+function renderSelect() {
+  $('sel-title').textContent = `${account.user} 님의 캐릭터`;
+  $('sel-sub').textContent = `캐릭터 ${account.chars.length}/${account.max}`;
+  const box = $('chars'); box.replaceChildren();
+  account.chars.forEach(c => {
+    const card = document.createElement('div'); card.className = 'cslot';
+    const pic = student(c.profile).canvas(3);
+    const nm = document.createElement('b'); nm.textContent = c.profile.name;
+    const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = DEPT[c.profile.dept].name; badge.style.background = DEPT[c.profile.dept].color;
+    const info = document.createElement('small'); info.textContent = `Lv ${c.level} · ${c.gold} G · 이야기 ${Math.min(c.ch + 1, 22)}/22`;
+    const cb = document.createElement('div'); cb.className = 'cb';
+    const go = document.createElement('button'); go.textContent = '플레이 ▶'; go.onclick = () => play(c.rid);
+    const ed = document.createElement('button'); ed.className = 'sub'; ed.textContent = '외모 바꾸기';
+    ed.onclick = () => { editRid = c.rid; profile = { ...c.profile }; $('name').value = profile.name; $('enter').textContent = '이대로 들어가기 ✦'; renderCreate(); showScreen('create'); };
+    const del = document.createElement('button'); del.className = 'del'; del.textContent = '삭제';
+    del.onclick = () => { if (prompt(`정말 지울까요? 되돌릴 수 없어요. 지우려면 캐릭터 이름 「${c.profile.name}」을 그대로 적어 주세요.`) === c.profile.name) sendMsg({ t: 'charDelete', rid: c.rid }); };
+    cb.append(go, ed, del);
+    card.append(pic, nm, badge, info, cb); box.append(card);
+  });
+  if (account.chars.length < account.max) {
+    const add = document.createElement('div'); add.className = 'cslot empty'; add.textContent = '＋ 새 캐릭터 만들기';
+    add.onclick = () => { editRid = null; profile = { name: '', dept: 'magic', style: 'long', hair: HAIR.indigo, eye: EYE.violet, skin: 'fair', ears: 'human' }; $('name').value = ''; $('enter').textContent = '입학하기 ✦'; renderCreate(); showScreen('create'); };
+    box.append(add);
+  }
+}
+function play(rid, prof) {
+  currentRid = rid;
+  const c = account?.chars.find(x => x.rid === rid);
+  if (prof || c) profile = { ...(prof || c.profile) };
+  sendMsg({ t: 'play', rid, profile: prof });
+}
+function backToSelect() {
+  currentRid = null;
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  players.clear(); myId = null;
+  connect();
+}
 
 // ───────── 맵 그림 준비 ─────────
 const cv = $('cv'), ctx = cv.getContext('2d');
@@ -432,13 +487,11 @@ $('bag-close').addEventListener('click', () => $('bag').classList.add('hidden'))
 
 // ───────── 접속 ─────────
 function startGame() {
-  $('create').classList.add('hidden'); $('game').classList.remove('hidden'); $('lost').classList.add('hidden');
+  showScreen('game'); $('lost').classList.add('hidden');
   $('hud-face').replaceChildren(student(profile).canvas(1));
   $('hud-name').textContent = profile.name;
   $('hud-dept').textContent = DEPT[profile.dept].name;
   $('hud-dept').style.background = DEPT[profile.dept].color;
-  players.clear(); myId = null;
-  connect();
 }
 
 function enterMap(m) {
@@ -475,12 +528,33 @@ function enterMap(m) {
 
 function connect() {
   ws = new WebSocket(SERVER_URL || `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
-  ws.onopen = () => ws.send(JSON.stringify({ t: 'join', profile, token: TOKEN }));
+  ws.onopen = () => {
+    const sid = store.session();
+    if (sid) sendMsg({ t: 'auth', mode: 'resume', session: sid });
+    else { setAuthMode(authMode); showScreen('auth'); }
+  };
   ws.onmessage = e => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
     const now = performance.now();
     switch (m.t) {
-      case 'welcome': myId = m.id; myStats.rid = m.rid; break;
+      case 'authOk':
+        account = m;
+        if (m.session) store.setSession(m.session);
+        if (m.chars.some(c => c.profile && store.legacy() && c.rid)) { /* 옮겨 온 캐릭터가 있으면 */ }
+        if (authMode === 'register' && $('a-legacy').checked && m.session) store.dropLegacy();
+        $('a-err').textContent = ''; $('a-pass').value = ''; $('a-pass2').value = '';
+        if (currentRid && m.chars.some(c => c.rid === currentRid)) play(currentRid);
+        else if (!m.chars.length) { editRid = null; $('enter').textContent = '입학하기 ✦'; renderCreate(); showScreen('create'); }
+        else { renderSelect(); showScreen('select'); }
+        break;
+      case 'authFail':
+        if (m.expired) { store.setSession(null); setAuthMode('login'); showScreen('auth'); break; }
+        $('a-err').textContent = m.why;
+        if (!$('select').classList.contains('hidden') || !$('create').classList.contains('hidden')) alert(m.why);
+        break;
+      case 'charMade': play(m.rid); break;
+      case 'loggedOut': break;
+      case 'welcome': myId = m.id; myStats.rid = m.rid; startGame(); break;
       case 'map': enterMap(m); break;
       case 'join': addPlayer(m.player); break;
       case 'leave': players.delete(m.id); break;
@@ -567,9 +641,13 @@ function connect() {
       case 'system': logLine([{ text: m.text }], 'sys'); break;
     }
   };
-  ws.onclose = () => { $('lost').classList.remove('hidden'); };
+  ws.onclose = () => {
+    if (!$('game').classList.contains('hidden')) $('lost').classList.remove('hidden');
+    else { $('a-err').textContent = '서버와 연결이 끊겼어요. 다시 연결하는 중…'; setTimeout(() => { if (!ws || ws.readyState > 1) connect(); }, 2000); }
+  };
 }
 $('reconnect').addEventListener('click', () => { $('lost').classList.add('hidden'); players.clear(); connect(); });
+connect();
 const sendMsg = msg => { if (ws?.readyState === 1) ws.send(JSON.stringify(msg)); };
 
 // ───────── 입력 ─────────

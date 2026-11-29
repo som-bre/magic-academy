@@ -3,7 +3,7 @@
 // 진행 상황은 브라우저가 가진 비밀 키(token)로 data/saves.json 에 저장된다.
 import http from 'node:http';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
 import { extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
@@ -49,6 +49,11 @@ const SAVE_FILE = join(DATA_DIR, 'saves.json');
 let saves = {};
 try { saves = JSON.parse(await readFile(SAVE_FILE, 'utf8')); } catch { saves = {}; }
 const byRid = new Map(Object.values(saves).map(s => [s.rid, s]));
+// 계정: 아이디·비밀번호(scrypt 해시), 로그인 세션, 계정마다 캐릭터 3칸
+const ACC_FILE = join(DATA_DIR, 'accounts.json');
+let accounts = { users: {}, sessions: {} };
+try { accounts = JSON.parse(await readFile(ACC_FILE, 'utf8')); } catch { /* 처음 */ }
+accounts.users ||= {}; accounts.sessions ||= {};
 let dirty = false, writing = false;
 async function flush() {
   if (!dirty || writing) return;
@@ -57,11 +62,35 @@ async function flush() {
     await mkdir(DATA_DIR, { recursive: true });
     await writeFile(SAVE_FILE + '.tmp', JSON.stringify(saves));
     await rename(SAVE_FILE + '.tmp', SAVE_FILE);
+    await writeFile(ACC_FILE + '.tmp', JSON.stringify(accounts));
+    await rename(ACC_FILE + '.tmp', ACC_FILE);
   } catch (e) { console.error('save failed', e); dirty = true; }
   writing = false;
 }
 setInterval(flush, 3000);
 const markDirty = () => { dirty = true; };
+
+const MAX_CHARS = 3, SESSION_DAYS = 30;
+const userKey = name => String(name).normalize('NFC').toLowerCase();
+const sha = t => createHash('sha256').update(t).digest('hex');
+const hashPass = (pass, salt) => new Promise((ok, bad) => scrypt(pass, Buffer.from(salt, 'hex'), 64, (e, k) => (e ? bad(e) : ok(k.toString('hex')))));
+const ownedTokens = () => new Set(Object.values(accounts.users).flatMap(u => u.chars));
+function newSession(key) {
+  const sid = randomBytes(24).toString('hex');
+  accounts.sessions[sha(sid)] = { user: key, exp: Date.now() + SESSION_DAYS * 86400000 };
+  markDirty();
+  return sid;
+}
+function charsView(user) {
+  return user.chars.map(t => saves[t]).filter(Boolean).map(sv => ({
+    rid: sv.rid, profile: sv.profile, level: sv.level, gold: sv.gold, ch: sv.quests?.main ?? 0, spec: sv.spec || null,
+  }));
+}
+// 로그인 실패가 많은 곳은 잠깐 막는다
+const failures = new Map();
+const blockedIp = ip => { const f = failures.get(ip); return f && f.n >= 8 && f.until > Date.now(); };
+const failIp = ip => { const f = failures.get(ip) || { n: 0, until: 0 }; if (f.until < Date.now()) f.n = 0; f.n++; f.until = Date.now() + 10 * 60000; failures.set(ip, f); };
+setInterval(() => { const now = Date.now(); for (const [ip, f] of failures) if (f.until < now) failures.delete(ip); for (const [k, v] of Object.entries(accounts.sessions)) if (v.exp < now) { delete accounts.sessions[k]; markDirty(); } }, 60000);
 
 function newSave(token) {
   const s = {
@@ -588,20 +617,81 @@ function roomChanged(save) {
   markDirty();
 }
 
-wss.on('connection', ws => {
-  let me = null;
+wss.on('connection', (ws, req) => {
+  let me = null, acct = null;
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
   ws.alive = true;
   ws.on('pong', () => { ws.alive = true; });
   if (wss.clients.size > MAX_PLAYERS) { send(ws, { t: 'system', text: '지금은 학원이 꽉 찼어요. 잠시 후 다시 와 주세요.' }); ws.close(); return; }
+  const authOk = (key, sid) => { acct = key; const u = accounts.users[key]; send(ws, { t: 'authOk', user: u.name, session: sid, chars: charsView(u), max: MAX_CHARS }); };
+  async function account(m) {
+    if (m.t === 'auth') {
+      if (m.mode === 'resume') {
+        const ss = typeof m.session === 'string' && accounts.sessions[sha(m.session)];
+        if (!ss || ss.exp < Date.now() || !accounts.users[ss.user]) { send(ws, { t: 'authFail', why: '', expired: true }); return; }
+        authOk(ss.user); return;
+      }
+      if (blockedIp(ip)) { send(ws, { t: 'authFail', why: '시도가 너무 많아요. 10분 뒤에 다시 해 주세요.' }); return; }
+      const name = String(m.user ?? '').normalize('NFC').trim(), pass = String(m.pass ?? ''), key = userKey(name);
+      if (m.mode === 'register') {
+        if (!/^[가-힣a-zA-Z0-9_]{2,12}$/.test(name)) { send(ws, { t: 'authFail', why: '아이디는 한글·영문·숫자·_ 로 2~12자예요.' }); return; }
+        if (pass.length < 6 || pass.length > 64) { send(ws, { t: 'authFail', why: '비밀번호는 6자 이상이어야 해요.' }); return; }
+        if (accounts.users[key]) { send(ws, { t: 'authFail', why: '이미 있는 아이디예요.' }); return; }
+        const salt = randomBytes(16).toString('hex');
+        const user = { name, salt, hash: await hashPass(pass, salt), chars: [], created: Date.now() };
+        if (accounts.users[key]) { send(ws, { t: 'authFail', why: '이미 있는 아이디예요.' }); return; }
+        // 이 기기에서 계정 없이 키우던 캐릭터가 있으면 옮겨 온다
+        const legacy = typeof m.legacy === 'string' && /^[a-f0-9]{32}$/.test(m.legacy) ? m.legacy : null;
+        if (legacy && saves[legacy] && !ownedTokens().has(legacy)) user.chars.push(legacy);
+        accounts.users[key] = user; markDirty();
+        authOk(key, newSession(key));
+        return;
+      }
+      if (m.mode === 'login') {
+        const user = accounts.users[key];
+        const hash = user ? await hashPass(pass, user.salt) : await hashPass(pass, '00');
+        if (!user || !timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(user.hash, 'hex'))) {
+          failIp(ip); send(ws, { t: 'authFail', why: '아이디나 비밀번호가 맞지 않아요.' }); return;
+        }
+        authOk(key, newSession(key));
+      }
+      return;
+    }
+    if (!acct) { send(ws, { t: 'authFail', why: '먼저 로그인해 주세요.' }); return; }
+    const user = accounts.users[acct];
+    if (m.t === 'logout') {
+      if (typeof m.session === 'string') delete accounts.sessions[sha(m.session)];
+      markDirty(); acct = null; send(ws, { t: 'loggedOut' }); return;
+    }
+    if (m.t === 'charCreate') {
+      if (user.chars.length >= MAX_CHARS) { send(ws, { t: 'authFail', why: `캐릭터는 ${MAX_CHARS}명까지 만들 수 있어요.` }); return; }
+      const token = randomBytes(16).toString('hex'), sv = newSave(token);
+      sv.profile = cleanProfile(m.profile);
+      user.chars.push(token); markDirty();
+      send(ws, { t: 'charMade', rid: sv.rid });
+      authOk(acct);
+      return;
+    }
+    if (m.t === 'charDelete') {
+      const token = user.chars.find(t => saves[t]?.rid === String(m.rid));
+      if (!token) return;
+      for (const o of players.values()) if (o.token === token) o.ws.close();
+      byRid.delete(saves[token].rid); delete saves[token];
+      user.chars = user.chars.filter(t => t !== token); markDirty();
+      authOk(acct);
+    }
+  }
   ws.on('message', raw => {
     let m;
     try { m = JSON.parse(raw); } catch { return; }
-    if (m.t === 'join' && !me) {
-      const token = typeof m.token === 'string' && /^[a-f0-9]{32}$/.test(m.token) ? m.token : null;
-      if (!token) { send(ws, { t: 'system', text: '접속 키가 올바르지 않아요.' }); ws.close(); return; }
-      for (const o of players.values()) if (o.token === token) o.ws.close(); // 같은 키로 다른 창에서 접속하면 이전 창은 끊는다
-      const save = saves[token] || newSave(token);
-      save.profile = cleanProfile(m.profile); markDirty();
+    if (!me && ['auth', 'logout', 'charCreate', 'charDelete'].includes(m.t)) { account(m); return; }
+    if (m.t === 'play' && !me) {
+      if (!acct) { send(ws, { t: 'authFail', why: '먼저 로그인해 주세요.' }); return; }
+      const token = accounts.users[acct]?.chars.find(t => saves[t]?.rid === String(m.rid));
+      if (!token) { send(ws, { t: 'authFail', why: '그 캐릭터를 찾을 수 없어요.' }); return; }
+      for (const o of players.values()) if (o.token === token) o.ws.close(); // 같은 캐릭터로 다른 창에서 접속하면 이전 창은 끊는다
+      const save = saves[token];
+      if (m.profile) { save.profile = cleanProfile(m.profile); markDirty(); }
       me = {
         id: nextId++, ws, token, save, profile: save.profile, map: null, x: 0, y: 0, moving: false, lastChat: 0,
         gathering: null, nextAttack: 0, warpAt: 0, cds: {}, shield: null, overloadUntil: 0, droneUntil: 0, droneNext: 0,
