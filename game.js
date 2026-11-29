@@ -9,6 +9,11 @@ import { OBJ, zoneAt } from './art/world.js';
 import { renderGround, objSprite, objKey, TILE_COLOR } from './art/worldart.js';
 import { ELEMENTS, BEATS, STYLE, SKILLS, SPECS, SPEC_LEVEL, SKILL_MAX, skillsOf, canLearn, RESET_COST } from './art/skills.js';
 import { Pix } from './art/engine.js';
+import { SLOTS, RARITY, AFFIX, gearName, gearLines, gearScore, enhanceCost, ENHANCE_CHANCE, gearPrice, PLUS_MAX } from './art/gear.js';
+import { gearIcon } from './art/gearart.js';
+import { RECIPES, BUFFS, BREW_MS, gameHour, isNight } from './art/craft.js';
+import { G as TILE } from './art/world.js';
+import { sfx, music, unlockAudio, setVolume, audioSettings } from './art/sound.js';
 import { CAST, IDLE_TALK, STORY } from './art/story.js';
 import { shade, shroomKing, guardian, QOBJ_SPRITES, starStone } from './art/bestiary.js';
 const { icon, slime, shroomling } = F;
@@ -136,6 +141,11 @@ function backToSelect() {
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   players.clear(); myId = null;
   connect();
+['pointerdown', 'keydown'].forEach(ev => window.addEventListener(ev, unlockAudio));
+$('set-btn').addEventListener('click', () => { const a = audioSettings(); $('vol-music').value = a.music; $('vol-sfx').value = a.sfx; $('setpop').classList.toggle('hidden'); });
+$('set-close').addEventListener('click', () => $('setpop').classList.add('hidden'));
+$('vol-music').addEventListener('input', e => setVolume('music', +e.target.value));
+$('vol-sfx').addEventListener('input', e => { setVolume('sfx', +e.target.value); sfx('pickup'); });
 }
 
 // ───────── 맵 그림 준비 ─────────
@@ -294,8 +304,25 @@ function logLine(parts, cls) {
 const hhmm = t => new Date(t).toTimeString().slice(0, 5);
 
 // ───────── HUD, 가방 ─────────
+function renderVitals() {
+  const s = myStats;
+  $('hp-fill').style.width = `${Math.max(0, s.hp / s.maxHp * 100)}%`;
+  $('hp-text').textContent = `${Math.max(0, s.hp)}/${s.maxHp}`;
+  $('mp-fill').style.width = `${Math.max(0, (s.mp ?? 0) / (s.maxMp || 1) * 100)}%`;
+  $('mp-text').textContent = `${s.mp ?? 0}/${s.maxMp ?? 0}`;
+}
+let buffEnd = {};
+function renderBuffs() {
+  const now = performance.now(), el = $('buffs');
+  const parts = Object.entries(buffEnd).filter(([, t]) => t > now).map(([k, t]) => `${BUFFS[k].icon}${Math.ceil((t - now) / 60000)}분`);
+  el.textContent = parts.join(' ');
+  el.title = Object.keys(buffEnd).filter(k => buffEnd[k] > now).map(k => `${BUFFS[k].name}: ${BUFFS[k].desc}`).join('\n');
+}
 function renderStats() {
   const s = myStats;
+  buffEnd = Object.fromEntries(Object.entries(s.buffs || {}).map(([k, ms]) => [k, performance.now() + ms]));
+  renderBuffs();
+  if (!$('brew').classList.contains('hidden')) renderBrew();
   $('hp-fill').style.width = `${Math.max(0, s.hp / s.maxHp * 100)}%`;
   $('hp-text').textContent = `${Math.max(0, s.hp)}/${s.maxHp}`;
   $('lv').textContent = s.level;
@@ -488,7 +515,52 @@ function showRooms(list) {
   });
   $('visit').classList.remove('hidden');
 }
+let bagTab = 'items';
+document.querySelectorAll('.btab').forEach(b => b.addEventListener('click', () => { bagTab = b.dataset.t; renderBag(); }));
+function gearRow(it, equipped) {
+  const row = document.createElement('div'); row.className = 'grow';
+  row.append(gearIcon(it, profile.dept).canvas(2));
+  const info = document.createElement('div');
+  const nm = document.createElement('b'); nm.textContent = gearName(it, profile.dept); nm.style.color = RARITY[it.rar].color;
+  const meta = document.createElement('small'); meta.textContent = `${RARITY[it.rar].name} ${SLOTS[it.slot]} · Lv ${it.lv}${equipped ? ' · 착용 중' : ''}`;
+  const st = document.createElement('small'); st.textContent = gearLines(it).join(' · ');
+  info.append(nm, meta, st);
+  const cur = (myStats.gear || []).find(g => g.uid === myStats.equip?.[it.slot]);
+  if (!equipped && cur) { const d = Math.round(gearScore(it) - gearScore(cur)); const c = document.createElement('small'); c.className = d >= 0 ? 'up' : 'down'; c.textContent = d >= 0 ? `▲ 지금 장비보다 좋아요 (+${d})` : `▼ 지금 장비보다 약해요 (${d})`; info.append(c); }
+  const bt = document.createElement('div'); bt.className = 'gbtns';
+  const btn = (label, fn, cls, title) => { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls; if (title) b.title = title; b.onclick = fn; bt.append(b); };
+  if (equipped) btn('벗기', () => sendMsg({ t: 'unequip', slot: it.slot }), 'sub'); else btn('입기', () => sendMsg({ t: 'equip', uid: it.uid }));
+  if (it.plus < PLUS_MAX) {
+    const c = enhanceCost(it), txt = Object.entries(c).map(([k, n]) => (k === 'gold' ? `${n} G` : `${ITEMS[k].name} ${n}`)).join(', ');
+    btn(`강화 ${Math.round(ENHANCE_CHANCE[it.plus] * 100)}%`, () => sendMsg({ t: 'enhance', uid: it.uid }), 'sub', `필요: ${txt}\n실패하면 재료만 사라져요`);
+  }
+  if (!equipped) btn(`팔기 ${gearPrice(it)}G`, () => { if (it.rar < 3 || confirm(`${gearName(it, profile.dept)}을(를) 팔까요?`)) sendMsg({ t: 'sellGear', uid: it.uid }); }, 'sub');
+  row.append(info, bt);
+  return row;
+}
+function renderGear() {
+  const box = $('gearbox'); box.replaceChildren();
+  const gear = myStats.gear || [], eq = myStats.equip || {};
+  const slots = document.createElement('div'); slots.className = 'gslots';
+  Object.entries(SLOTS).forEach(([slot, name]) => {
+    const it = gear.find(g => g.uid === eq[slot]);
+    const c = document.createElement('div'); c.className = 'gslot' + (it ? ' full' : '');
+    if (it) { c.append(gearIcon(it, profile.dept).canvas(2), document.createElement('br')); const n = document.createElement('b'); n.textContent = gearName(it, profile.dept); n.style.color = RARITY[it.rar].color; c.append(n); }
+    else c.append(`${name}\n(비어 있음)`);
+    slots.append(c);
+  });
+  box.append(slots);
+  const tot = myStats.eq || {}, sum = Object.entries(tot).map(([k, v]) => `${AFFIX[k]?.name || k} ${AFFIX[k] ? AFFIX[k].fmt(v) : v}`).join(' · ');
+  const s2 = document.createElement('div'); s2.style.cssText = 'font-size:11px;margin-bottom:6px;color:#5a3a28'; s2.textContent = `장비 합계: ${sum || '없음'} · 장비 ${gear.length}/30`; box.append(s2);
+  Object.keys(SLOTS).forEach(slot => { const it = gear.find(g => g.uid === eq[slot]); if (it) box.append(gearRow(it, true)); });
+  const rest = gear.filter(g => !Object.values(eq).includes(g.uid)).sort((a, b) => b.rar - a.rar || b.lv - a.lv);
+  if (!rest.length) { const e = document.createElement('div'); e.textContent = '가방에 장비가 없어요. 몬스터를 잡으면 가끔 떨어지고, 보스는 반드시 희귀 이상을 줘요.'; box.append(e); }
+  rest.forEach(it => box.append(gearRow(it, false)));
+}
 function renderBag() {
+  document.querySelectorAll('.btab').forEach(b => b.classList.toggle('on', b.dataset.t === bagTab));
+  $('bag-grid').classList.toggle('hidden', bagTab !== 'items'); $('gearbox').classList.toggle('hidden', bagTab !== 'gear');
+  if (bagTab === 'gear') { renderGear(); return; }
   const grid = $('bag-grid'); grid.replaceChildren();
   const entries = Object.entries(myStats.inv).filter(([, n]) => n > 0);
   if (!entries.length) { grid.textContent = '아직 비어 있어요. 숲에서 채집하거나 사냥해 보세요.'; return; }
@@ -498,7 +570,8 @@ function renderBag() {
     cell.append(icon(it.icon).canvas(3));
     const c = document.createElement('b'); c.textContent = n; cell.append(c);
     const nm = document.createElement('span'); nm.textContent = it.name; cell.append(nm);
-    if (it.heal) { const u = document.createElement('button'); u.className = 'use'; u.textContent = '사용'; u.onclick = () => sendMsg({ t: 'use', item: id }); cell.append(u); }
+    if (it.desc) cell.title = `${it.name} · ${it.desc}`;
+    if (it.heal || it.mana || it.buff) { const u = document.createElement('button'); u.className = 'use'; u.textContent = '사용'; u.onclick = () => sendMsg({ t: 'use', item: id }); cell.append(u); }
     grid.append(cell);
   });
 }
@@ -578,7 +651,7 @@ function connect() {
         if (m.deleted) $('a-err').textContent = '계정과 캐릭터를 모두 지웠어요.';
         break;
       case 'welcome': myId = m.id; myStats.rid = m.rid; startGame(); break;
-      case 'map': enterMap(m); break;
+      case 'map': enterMap(m); sfx('door'); break;
       case 'join': addPlayer(m.player); break;
       case 'leave': players.delete(m.id); break;
       case 'stats': {
@@ -596,6 +669,30 @@ function connect() {
         logLine([{ text: m.on ? '⚔ 자동 사냥을 켰어요. 이 근처에서 알아서 싸우고 채집해요. 켜 둔 채 나가면 돌아왔을 때 보상을 받아요.' : m.why === 'faint' ? '자동 사냥이 멈췄어요. (기절)' : '자동 사냥을 껐어요.' }], 'sys');
         break;
       case 'idle': showIdle(m); break;
+      case 'vitals': myStats.hp = m.hp; myStats.mp = m.mp; renderVitals(); break;
+      case 'gearDrop': {
+        const r = RARITY[m.item.rar], mm = me();
+        if (mm) float(mm.x, mm.y - 50, `${r.name} 장비!`, r.color, 1800);
+        logLine([{ text: '✨ ' }, { text: `[${r.name}] ${gearName(m.item, profile.dept)}`, color: r.color }, { text: '을(를) 얻었어요! 가방(I) → 장비에서 입을 수 있어요.' }], 'loot');
+        sfx(m.item.rar >= 2 ? 'rare' : 'pickup');
+        break;
+      }
+      case 'enhanced': logLine([{ text: m.ok ? `🔨 강화 성공! +${m.plus}` : '🔨 강화 실패… 재료만 사라졌어요.' }], m.ok ? 'loot' : 'sys'); sfx(m.ok ? 'level' : 'fail'); break;
+      case 'brewed': brewResult(m); break;
+      case 'fishCast': fishState = { stage: 'wait', biteAt: now + m.bite, bx: m.bx, by: m.by, t0: now }; sfx('cast'); break;
+      case 'fishFight': fishState = { stage: 'fight', diff: m.diff, fish: 50, fv: 0, ftgt: 50, zone: 40, zv: 0, prog: 30, bx: fishState?.bx, by: fishState?.by, t0: now }; break;
+      case 'fishCaught': {
+        const it = ITEMS[m.item], mm = me(); fishState = null;
+        if (mm) float(mm.x, mm.y - 50, `${it.name}!`, '#9ad8ff', 1800);
+        logLine([{ text: `🎣 ${it.name}을(를) 낚았어요!` }], 'loot'); sfx('rare');
+        break;
+      }
+      case 'fishOver': {
+        fishState = null;
+        const t = { early: '너무 일찍 당겼어요. 찌가 흔들릴 때(!) 당겨요.', late: '놓쳤어요. 찌에 ! 가 뜨면 바로 F!', lost: '물고기가 도망갔어요…', move: '움직여서 낚시를 그만뒀어요.' }[m.why];
+        if (t) logLine([{ text: '🎣 ' + t }], 'sys');
+        break;
+      }
       case 'scene': playScene(m.lines, m.after); break;
       case 'npcSay': npcBubble.set(m.npc, { text: m.text, until: now + 3200 }); logLine([{ text: `${CAST[m.npc.split('_')[0]]?.name || ''}: ${m.text}` }], 'sys'); break;
       case 'bossSay': {
@@ -609,7 +706,7 @@ function connect() {
         else { defendUntil = 0; if (m.state === 'done') float(me()?.x || 0, (me()?.y || 0) - 46, '지켜 냈다!', '#7dff8a', 1800); }
         break;
       case 'quests': quests = m; renderTracker(); renderQuest(); break;
-      case 'questDone': { const mm = me(); if (mm) float(mm.x, mm.y - 42, '과제 완료!', '#ffd25a', 1800); logLine([{ text: `📜 「${m.title}」 완료! ${quests?.main?.npcName ? quests.main.npcName + '에게 말을 걸어요.' : '엘로딘 교수님께 보고하세요.'}` }], 'loot'); break; }
+      case 'questDone': { sfx('quest'); const mm = me(); if (mm) float(mm.x, mm.y - 42, '과제 완료!', '#ffd25a', 1800); logLine([{ text: `📜 「${m.title}」 완료! ${quests?.main?.npcName ? quests.main.npcName + '에게 말을 걸어요.' : '엘로딘 교수님께 보고하세요.'}` }], 'loot'); break; }
       case 'claimed': { const mm = me(); if (mm) float(mm.x, mm.y - 42, '보상 획득!', '#ffd25a', 1600); logLine([{ text: `📜 「${m.title}」 보고 완료 · ${rewardText(m.reward)}` }], 'loot'); break; }
       case 'shop': logLine([{ text: m.text }], 'loot'); { const mm = me(); if (mm) float(mm.x, mm.y - 36, '✓', '#ffd25a', 800); } break;
       case 'state':
@@ -623,6 +720,7 @@ function connect() {
         const from = m.from != null ? players.get(m.from) : { x: m.sx, y: m.sy + 16 }, to = monsters.get(m.to);
         if (!from || !to) break;
         const color = ELEMENTS[m.el]?.color || '#ffffff';
+        if (m.from === myId) sfx('bolt');
         if (m.kind === 'melee') fxs.push({ type: 'swipe', x: to.x, y: to.y - 8, color, t0: now, dur: 180 });
         else fxs.push({ type: 'proj', x0: from.x, y0: from.y - 16, to: m.to, color, t0: now, dur: m.kind === 'flask' ? 320 : m.kind === 'turret' ? 140 : 220, arc: m.kind === 'flask', size: m.kind === 'turret' ? 3 : 4, ring: m.kind === 'flask' ? 20 : 0 });
         break;
@@ -631,11 +729,12 @@ function connect() {
         const mo = monsters.get(m.id);
         if (!mo) break;
         mo.hitUntil = now + 200;
-        const col = m.weak ? '#ffd25a' : m.resist ? '#a8a8b8' : m.dot ? '#9be08a' : (ELEMENTS[m.el]?.color || '#ffffff');
-        float(mo.x + (Math.random() - 0.5) * 10, mo.y - 22, (m.weak ? '약점! ' : '') + m.dmg, col, m.dot ? 700 : 900);
+        const col = m.crit ? '#ff9a3a' : m.weak ? '#ffd25a' : m.resist ? '#a8a8b8' : m.dot ? '#9be08a' : (ELEMENTS[m.el]?.color || '#ffffff');
+        float(mo.x + (Math.random() - 0.5) * 10, mo.y - 22, (m.crit ? '치명타! ' : m.weak ? '약점! ' : '') + m.dmg, col, m.dot ? 700 : 900);
+        if (!m.dot) sfx('hit');
         break;
       }
-      case 'cast': castFx(m, now); break;
+      case 'cast': castFx(m, now); if (m.id === myId || dist(players.get(m.id) || { x: 1e9, y: 0 }, me() || { x: 0, y: 0 }) < 200) sfx('skill'); break;
       case 'summons': summons = m.list.map(x => ({ ...x, until: now + x.left })); break;
       case 'kill': {
         const mo = monsters.get(m.id);
@@ -650,8 +749,8 @@ function connect() {
         const p = players.get(m.id);
         if (!p) break;
         if (m.kind === 'gather') p.gather = { t0: now, ms: m.ms };
-        if (m.kind === 'hurt') { p.hurtUntil = now + 300; float(p.x, p.y - 34, `-${m.dmg}`, '#ff6b6b'); }
-        if (m.kind === 'levelup') float(p.x, p.y - 40, 'LEVEL UP!', '#ffd25a', 1800);
+        if (m.kind === 'hurt') { p.hurtUntil = now + 300; float(p.x, p.y - 34, `-${m.dmg}`, '#ff6b6b'); if (p.id === myId) sfx('hurt'); }
+        if (m.kind === 'levelup') { float(p.x, p.y - 40, 'LEVEL UP!', '#ffd25a', 1800); if (p.id === myId) sfx('level'); }
         if (m.kind === 'heal') float(p.x, p.y - 34, `+${m.amount}`, '#7dff8a');
         break;
       }
@@ -704,6 +803,127 @@ function tryGather(n) {
   if (dist(m, n) <= GATHER_RANGE) { sendMsg({ t: 'gather', id: n.id }); pendingGather = null; target = null; }
   else { pendingGather = n.id; target = { x: n.x, y: n.y + 8 }; }
 }
+// ───────── 연금 가마솥 ─────────
+const CAULDRON = { x: 45, y: 150 };
+const nearCauldron = () => { const m = me(); return mapId === 'dorm' && m && Math.hypot(m.x - CAULDRON.x, m.y - CAULDRON.y) <= 40; };
+let brewSlots = [], brewN = 1, brewBusy = false;
+function openBrew() { $('brew').classList.remove('hidden'); renderBrew(); }
+$('brew-close').addEventListener('click', () => $('brew').classList.add('hidden'));
+document.querySelectorAll('.bn').forEach(b => b.addEventListener('click', () => { brewN = +b.dataset.n; renderBrew(); }));
+const invLeft = k => (myStats.inv[k] || 0) - brewSlots.filter(x => x === k).length * brewN;
+function renderBrew() {
+  document.querySelectorAll('.bn').forEach(b => b.classList.toggle('on', +b.dataset.n === brewN));
+  const sl = $('bslots'); sl.replaceChildren();
+  for (let i = 0; i < 3; i++) {
+    const c = document.createElement('div'); c.className = 'bslot';
+    const k = brewSlots[i];
+    if (k) { c.append(icon(ITEMS[k].icon).canvas(2)); c.title = `${ITEMS[k].name} (눌러서 빼기)`; c.onclick = () => { brewSlots.splice(i, 1); renderBrew(); }; }
+    sl.append(c);
+  }
+  const ings = $('bings'); ings.replaceChildren();
+  Object.entries(myStats.inv).filter(([k, n]) => n > 0 && ITEMS[k] && k !== 'sludge').forEach(([k, n]) => {
+    const b = document.createElement('button'); b.append(icon(ITEMS[k].icon).canvas(1), `${ITEMS[k].name} ${n}`);
+    b.disabled = brewSlots.length >= 3 || invLeft(k) < brewN;
+    b.onclick = () => { if (brewSlots.length < 3) { brewSlots.push(k); renderBrew(); } };
+    ings.append(b);
+  });
+  $('brew-go').disabled = !brewSlots.length || brewBusy || brewSlots.some(k => invLeft(k) < 0);
+  const book = $('book'); book.replaceChildren();
+  const known = myStats.recipes || [];
+  RECIPES.forEach(r => {
+    const row = document.createElement('div'); row.className = 'brow';
+    const isK = known.includes(r.id);
+    const t = document.createElement('div'); t.className = 'dinfo';
+    const out = Object.entries(r.out).map(([k, n]) => `${ITEMS[k].name} ×${n}`).join(', ');
+    const ins = Object.entries(r.needs).map(([k, n]) => `${ITEMS[k].name} ×${n}`).join(' + ');
+    const b = document.createElement('b'); b.textContent = isK ? out : '??? (아직 모르는 조합)';
+    const sm = document.createElement('small'); sm.textContent = isK ? `← ${ins}` : `힌트: ${r.hint}`;
+    t.append(b, document.createElement('br'), sm);
+    row.append(t);
+    if (isK) { const f = document.createElement('button'); f.textContent = '넣기'; f.onclick = () => { brewSlots = Object.entries(r.needs).flatMap(([k, n]) => Array(n).fill(k)); renderBrew(); }; const bx = document.createElement('div'); bx.className = 'dbtns'; bx.append(f); row.append(bx); }
+    book.append(row);
+  });
+}
+$('brew-go').addEventListener('click', () => {
+  if (brewBusy || !brewSlots.length) return;
+  brewBusy = true; $('pot').classList.add('boil'); $('bres').textContent = '보글보글…'; sfx('brew');
+  const items = [...brewSlots];
+  setTimeout(() => sendMsg({ t: 'brew', items, n: brewN }), BREW_MS);
+  renderBrew();
+});
+function brewResult(m) {
+  brewBusy = false; $('pot').classList.remove('boil'); brewSlots = [];
+  const out = Object.entries(m.out).map(([k, n]) => `${ITEMS[k].name} ×${n}`).join(', ');
+  $('bres').textContent = m.ok ? `${m.discovered ? '✨ 새 조합법 발견! ' : ''}${out}을(를) 만들었어요.` : `실패… ${out}. 조합법 책의 힌트를 다시 읽어 봐요.`;
+  logLine([{ text: `🧪 ${$('bres').textContent}` }], m.ok ? 'loot' : 'sys');
+  sfx(m.ok ? (m.discovered ? 'rare' : 'pickup') : 'fail');
+  renderBrew();
+}
+// ───────── 낚시 ─────────
+let fishState = null, fishHold = false;
+function waterSpot(m) {
+  const mm = MAPS[mapId];
+  if (!mm?.tiles || !m) return null;
+  let best = null;
+  for (let dy = -28; dy <= 28; dy += 4) for (let dx = -28; dx <= 28; dx += 4) {
+    const tx = Math.floor((m.x + dx) / 16), ty = Math.floor((m.y + dy) / 16);
+    if (tx < 0 || ty < 0 || tx >= mm.tw || ty >= mm.th || mm.tiles[ty * mm.tw + tx] !== TILE.WATER) continue;
+    const d = Math.hypot(dx, dy); if (!best || d < best.d) best = { d, x: m.x + dx, y: m.y + dy };
+  }
+  return best;
+}
+function fishKey() {
+  const m = me(); if (!m) return;
+  if (!fishState) {
+    if (autoOn) { logLine([{ text: '자동 사냥 중에는 낚시를 할 수 없어요.' }], 'sys'); return; }
+    if (!waterSpot(m)) { float(m.x, m.y - 44, '물가로 가요', '#9ad8ff', 900); return; }
+    sendMsg({ t: 'fish' }); fishState = { stage: 'casting' }; return;
+  }
+  if (fishState.stage === 'wait') { sendMsg({ t: 'fishHook' }); fishState.stage = 'hooking'; }
+}
+function stepFish(dt, now) {
+  const f = fishState; if (!f) return;
+  if (f.stage === 'wait' && now > f.biteAt && !f.bitSound) { f.bitSound = true; sfx('bite'); }
+  if (f.stage === 'wait' && now > f.biteAt + 1500) { fishState = null; sendMsg({ t: 'fishCancel' }); logLine([{ text: '🎣 놓쳤어요. 찌에 ! 가 뜨면 바로 F!' }], 'sys'); return; }
+  if (f.stage !== 'fight') return;
+  // 물고기는 이리저리 움직이고, 나는 F(또는 Space·마우스)를 눌러 초록 칸을 띄운다
+  if (Math.random() < dt * (0.8 + f.diff * 0.5)) f.ftgt = 8 + Math.random() * 84;
+  f.fv += ((f.ftgt - f.fish) * 4 - f.fv * 2) * dt * (0.6 + f.diff * 0.25);
+  f.fish = Math.max(2, Math.min(98, f.fish + f.fv * dt));
+  f.zv += (fishHold ? 160 : -130) * dt; f.zv = Math.max(-90, Math.min(90, f.zv));
+  const zh = 30 - f.diff * 2.5;
+  f.zone += f.zv * dt; if (f.zone < 0) { f.zone = 0; f.zv = 0; } if (f.zone > 100 - zh) { f.zone = 100 - zh; f.zv = 0; }
+  const inside = f.fish >= f.zone && f.fish <= f.zone + zh;
+  f.prog += (inside ? 24 : -15) * dt;
+  if (f.prog >= 100) { sendMsg({ t: 'fishEnd', ok: true }); f.stage = 'done'; }
+  else if (f.prog <= 0) { sendMsg({ t: 'fishEnd', ok: false }); f.stage = 'done'; }
+}
+function drawFishWorld(now) {
+  const f = fishState, m = me(); if (!f || !m || f.bx == null) return;
+  const bob = Math.sin(now / 300) * 1.2 + (f.stage === 'wait' && now > f.biteAt ? Math.sin(now / 40) * 2 : 0);
+  ctx.strokeStyle = 'rgba(240,240,255,0.7)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo((m.x + 10) * S, (m.y - 30) * S); ctx.quadraticCurveTo(((m.x + f.bx) / 2) * S, (Math.min(m.y, f.by) - 30) * S, f.bx * S, (f.by + bob) * S); ctx.stroke();
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(f.bx * S - 4, (f.by + bob) * S - 6, 8, 5); ctx.fillStyle = '#e8404a'; ctx.fillRect(f.bx * S - 4, (f.by + bob) * S - 2, 8, 5);
+  if (f.stage === 'wait' && now > f.biteAt) {
+    ctx.font = 'bold 24px Galmuri11, monospace'; ctx.fillStyle = '#ffd25a'; ctx.strokeStyle = '#3a2418'; ctx.lineWidth = 4;
+    ctx.strokeText('!', f.bx * S - 4, (f.by - 10) * S); ctx.fillText('!', f.bx * S - 4, (f.by - 10) * S);
+    ctx.strokeStyle = 'rgba(200,230,255,0.8)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(f.bx * S, f.by * S, 14 + (now % 300) / 20, 5, 0, 0, Math.PI * 2); ctx.stroke();
+  }
+}
+function drawFishBar() {
+  const f = fishState; if (!f || f.stage !== 'fight') return;
+  const x = cv.width - 120, y = 150, h = 260, zh = 30 - f.diff * 2.5;
+  ctx.fillStyle = 'rgba(20,16,36,0.9)'; roundRect(x - 14, y - 40, 110, h + 70, 10); ctx.fill(); ctx.strokeStyle = '#d9b25a'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = '#2a4a7a'; ctx.fillRect(x, y, 34, h);
+  ctx.fillStyle = 'rgba(125,255,138,0.55)'; ctx.fillRect(x, y + h - (f.zone + zh) / 100 * h, 34, zh / 100 * h);
+  const fy = y + h - f.fish / 100 * h;
+  ctx.fillStyle = '#ffd25a'; ctx.fillRect(x + 7, fy - 6, 20, 12); ctx.fillStyle = '#1a1030'; ctx.fillRect(x + 10, fy - 2, 3, 3);
+  ctx.fillStyle = '#3a2a4a'; ctx.fillRect(x + 48, y, 14, h);
+  ctx.fillStyle = f.prog > 60 ? '#7dff8a' : f.prog > 30 ? '#ffd25a' : '#ff6b6b'; ctx.fillRect(x + 48, y + h - f.prog / 100 * h, 14, f.prog / 100 * h);
+  ctx.font = '12px Galmuri11, monospace'; ctx.fillStyle = '#ffe8a0'; ctx.textAlign = 'center';
+  ctx.fillText('F·Space 꾹', x + 40, y - 22); ctx.fillText('초록 칸에 물고기를!', x + 40, y + h + 18); ctx.textAlign = 'left';
+}
+
 // ───────── 대사 장면 ─────────
 let sceneQ = [], sceneAfter = null, sceneTyping = null;
 const portraitCache = new Map();
@@ -791,22 +1011,26 @@ window.addEventListener('keydown', e => {
   if (e.key === 'Enter' && !typing) { e.preventDefault(); $('chat-input').focus(); return; }
   if (e.key === 'Escape') {
     if (typing) $('chat-input').blur();
-    $('bag').classList.add('hidden'); $('visit').classList.add('hidden'); $('skillwin').classList.add('hidden'); closeShop(); closeQuest();
+    $('bag').classList.add('hidden'); $('visit').classList.add('hidden'); $('skillwin').classList.add('hidden'); $('brew').classList.add('hidden'); $('setpop').classList.add('hidden'); closeShop(); closeQuest();
     if (ghost) { ghost = null; room.layout = buildRoomLayout(room); renderDecor(); }
     return;
   }
   if (typing) return;
+  if (KEYMAP[e.key] && fishState) { if (fishState.stage !== 'fight') { sendMsg({ t: 'fishCancel' }); fishState = null; } else return; }
   if (KEYMAP[e.key]) { if (autoOn) setAuto(false); keys.add(e.key); target = null; pendingGather = pendingAttack = null; e.preventDefault(); return; }
   if (e.key === 't' || e.key === 'T') { toggleAuto(); return; }
+  if (e.key === 'f' || e.key === 'F' || (e.key === ' ' && fishState)) { e.preventDefault(); fishHold = true; if (!e.repeat && fishState?.stage !== 'fight') fishKey(); return; }
   if (e.key === 'k' || e.key === 'K') { toggleSkills(); return; }
   if (/^[1-5]$/.test(e.key)) { const id = barSkills()[+e.key - 1]; if (id) castSkill(id); return; }
+  if ((e.key === 'e' || e.key === 'E') && nearCauldron()) { openBrew(); return; }
   if (e.key === 'e' || e.key === 'E') { const q = nearQobj(); if (q) { sendMsg({ t: 'inspect', id: q.id }); return; } const npc = nearNpc(); if (npc) openNpc(npc); else { const n = nearestNode(); if (n) tryGather(n); } }
   if (e.key === 'q' || e.key === 'Q') usePotion();
   if (e.key === ' ') { e.preventDefault(); const mo = nearestMonster(); if (mo) tryAttack(mo); }
   if (e.key === 'i' || e.key === 'I') $('bag').classList.toggle('hidden');
   if (e.key === 'm' || e.key === 'M') showMini = !showMini;
 });
-window.addEventListener('keyup', e => keys.delete(e.key));
+window.addEventListener('keyup', e => { keys.delete(e.key); if (['f', 'F', ' '].includes(e.key)) fishHold = false; });
+cv.addEventListener('pointerup', () => { fishHold = false; });
 window.addEventListener('blur', () => keys.clear());
 const roomPos = e => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * VIEW_W + cam.x, y: (e.clientY - r.top) / r.height * VIEW_H + cam.y }; };
 // 가구는 마우스가 가구의 발밑 가운데(벽 가구는 정가운데)에 오도록, 2px 격자에 맞춘다
@@ -846,6 +1070,8 @@ function decorClick(p) {
   }
 }
 cv.addEventListener('pointerdown', e => {
+  if (fishState?.stage === 'fight') { fishHold = true; return; }
+  if (fishState?.stage === 'wait') { fishKey(); return; }
   const { x, y } = roomPos(e);
   $('chat-input').blur();
   if (decor && isMyRoom()) { hover = { x, y }; decorClick({ x, y }); return; }
@@ -1220,6 +1446,41 @@ function updateCam(snap = false) {
   const ty = Math.max(0, Math.min(L.h - VIEW_H, Math.round(m.y - 20 - VIEW_H / 2)));
   cam.x = tx; cam.y = ty;
 }
+// 낮과 밤: 저녁부터 어두워지고, 가로등·건물 창문·학생 주변만 밝다
+const nightCv = document.createElement('canvas'), nctx = nightCv.getContext('2d');
+const BUILD_LIGHT = new Set(['dormhouse', 'dining', 'academy', 'workshop', 'greenhouse', 'observatory', 'library']);
+function drawNight(L, now) {
+  const h = gameHour();
+  const dark = h >= 20 || h < 5 ? 1 : h >= 17 ? (h - 17) / 3 : h < 7 ? (7 - h) / 2 : 0;
+  if (dark <= 0.01) return;
+  if (nightCv.width !== cv.width) { nightCv.width = cv.width; nightCv.height = cv.height; }
+  nctx.globalCompositeOperation = 'source-over';
+  nctx.clearRect(0, 0, cv.width, cv.height);
+  nctx.fillStyle = `rgba(14,18,52,${0.62 * dark})`; nctx.fillRect(0, 0, cv.width, cv.height);
+  nctx.globalCompositeOperation = 'destination-out';
+  const lights = [];
+  const vx = cam.x, vy = cam.y;
+  for (const o of L.objects) {
+    if (o.x > vx + VIEW_W + 80 || o.x + o.w < vx - 80 || o.y > vy + VIEW_H + 80 || o.y + o.h < vy - 80) continue;
+    if (o.k === 'lamp') lights.push([o.x + 6, o.y + 8, 52, 1]);
+    else if (BUILD_LIGHT.has(o.k) && OBJ[o.k].door) lights.push([o.x + OBJ[o.k].door[0], o.y + OBJ[o.k].door[1] - 24, 78, 0.85]);
+    else if (o.k === 'fountain') lights.push([o.x + 34, o.y + 30, 44, 0.6]);
+  }
+  players.forEach(p => lights.push([p.x, p.y - 14, p.id === myId ? 56 : 40, 0.9]));
+  (MAPS[mapId]?.qobjs || []).forEach(o => { if (o.id.startsWith('stone_') && quests?.main?.seq?.includes(o.id)) lights.push([o.x, o.y - 10, 30, 0.8]); });
+  for (const [x, y, r, k] of lights) {
+    const sx = (x - vx) * S, sy = (y - vy) * S, rr = r * S * (0.97 + 0.03 * Math.sin(now / 300 + x));
+    const g = nctx.createRadialGradient(sx, sy, 0, sx, sy, rr);
+    g.addColorStop(0, `rgba(0,0,0,${k})`); g.addColorStop(1, 'rgba(0,0,0,0)');
+    nctx.fillStyle = g; nctx.fillRect(sx - rr, sy - rr, rr * 2, rr * 2);
+  }
+  ctx.drawImage(nightCv, 0, 0);
+  // 노을빛과 불빛의 따뜻한 색
+  if (h >= 16.5 && h < 20) { ctx.fillStyle = `rgba(255,120,60,${0.1 * Math.min(1, (h - 16.5) / 1.5) * (1 - Math.max(0, (h - 19) / 1))})`; ctx.fillRect(0, 0, cv.width, cv.height); }
+  ctx.save(); ctx.globalCompositeOperation = 'lighter';
+  for (const [x, y, r, k] of lights) { if (r < 44) continue; const sx = (x - vx) * S, sy = (y - vy) * S; const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, r * S * 0.5); g.addColorStop(0, `rgba(255,190,90,${0.12 * dark * k})`); g.addColorStop(1, 'rgba(0,0,0,0)'); ctx.fillStyle = g; ctx.fillRect(sx - r * S, sy - r * S, r * S * 2, r * S * 2); }
+  ctx.restore();
+}
 function drawMini(L) {
   if (!showMini) return;
   const sc = 1.25, mw = L.mini.width * sc, mh = L.mini.height * sc, x0 = cv.width - mw - 10, y0 = 10;
@@ -1373,6 +1634,8 @@ function draw(now) {
   }
   // 출구 표시
   ctx.font = '12px Galmuri11, monospace'; ctx.textBaseline = 'middle';
+  if (nearCauldron()) { const t = 'E 연금 가마솥', w = ctx.measureText(t).width + 12; ctx.fillStyle = 'rgba(30,60,20,0.85)'; roundRect(CAULDRON.x * S - w / 2, (CAULDRON.y - 46) * S - 9, w, 18, 6); ctx.fill(); ctx.fillStyle = '#e8ffd8'; ctx.fillText(t, CAULDRON.x * S - w / 2 + 6, (CAULDRON.y - 46) * S); }
+  if (!fishState && mine && MAPS[mapId]?.tiles && !autoOn && waterSpot(mine)) { const t = 'F 낚시', w = ctx.measureText(t).width + 12; ctx.fillStyle = 'rgba(20,40,70,0.85)'; roundRect(mine.x * S - w / 2, (mine.y + 6) * S, w, 18, 6); ctx.fill(); ctx.fillStyle = '#d8ecff'; ctx.fillText(t, mine.x * S - w / 2 + 6, (mine.y + 6) * S + 9); }
   signs.forEach(o => {
     const t = o.data, w = ctx.measureText(t).width + 14, x = (o.x + 11) * S, y = (o.y - 6) * S;
     ctx.fillStyle = 'rgba(70,44,20,0.92)'; roundRect(x - w / 2, y - 10, w, 20, 6); ctx.fill();
@@ -1388,6 +1651,7 @@ function draw(now) {
     ctx.fillStyle = '#ffe8a0'; ctx.fillText(t, x - w / 2 + 6, y);
   });
   drawFx(now);
+  drawFishWorld(now);
   // (옛 마법 탄)
   for (let i = bolts.length - 1; i >= 0; i--) {
     const b = bolts[i], to = monsters.get(b.to);
@@ -1444,6 +1708,8 @@ function draw(now) {
   }
   ctx.restore();
   if (L.big) drawMini(L);
+  if (L.big) drawNight(L, now);
+  drawFishBar();
   if (defendUntil > now) {
     const left = Math.ceil((defendUntil - now) / 1000);
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -1475,10 +1741,18 @@ function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   stepMe(dt, now);
   stepFollowers(now);
+  stepFish(dt, now);
+  if (now - (frame.bf || 0) > 1000) { frame.bf = now; renderBuffs(); }
   const k = Math.min(1, dt * 10);
   players.forEach(p => { if (p.id !== myId || autoOn) { p.x += (p.tx - p.x) * k; p.y += (p.ty - p.y) * k; } });
   monsters.forEach(m => { m.x += (m.tx - m.x) * k; m.y += (m.ty - m.y) * k; });
-  $('hud-clock').textContent = hhmm(Date.now());
+  if (now - (frame.mu || 0) > 800) {
+    frame.mu = now;
+    const mm = me(), boss = mm && [...monsters.values()].some(x => x.alive && MONSTERS[x.kind]?.boss && dist(x, mm) < 230);
+    music($('game').classList.contains('hidden') ? 'dorm' : boss ? 'boss' : mapId === 'forest' ? 'forest' : mapId === 'campus' ? 'campus' : 'dorm');
+    const h = gameHour(), hh = Math.floor(h), mi = Math.floor((h - hh) * 60 / 10) * 10;
+    $('hud-clock').textContent = `${isNight() ? '🌙' : h < 17 ? '☀️' : '🌇'} ${String(hh).padStart(2, '0')}:${String(mi).padStart(2, '0')}`;
+  }
   if (now - (frame.sb || 0) > 100) { frame.sb = now; updateSkillBar(); }
   draw(now);
   requestAnimationFrame(frame);

@@ -15,6 +15,9 @@ import {
 } from './art/maps.js';
 import { zoneAt } from './art/world.js';
 import { openStore } from './store.js';
+import { rollGear, equipTotals, gearName, gearPrice, enhanceCost, ENHANCE_CHANCE, GEAR_MAX, PLUS_MAX, SLOTS } from './art/gear.js';
+import { matchRecipe, RECIPES, pickFish, isNight } from './art/craft.js';
+import { G as TILE } from './art/world.js';
 import { STORY, CHAPTERS, INTRO, CAST, NPC_PLACE, CLUE_TEXT, STORY_VERSION, filterLines, choiceIds } from './art/story.js';
 import { STYLE, SKILLS, SPECS, SPEC_LEVEL, elemMult, rankMult, canLearn, skillPoints, spentPoints, RESET_COST } from './art/skills.js';
 
@@ -88,6 +91,7 @@ function newSave(token) {
   const s = {
     rid: randomBytes(5).toString('hex'), profile: null, level: 1, exp: 0, gold: 20, inv: {},
     furn: { ...STARTER_FURN }, room: { seq: STARTER_ROOM.length, items: STARTER_ROOM.map((it, i) => ({ uid: i + 1, ...it })) },
+    gear: [], equip: {}, gseq: 0, buffs: {}, recipes: [],
   };
   saves[token] = s; byRid.set(s.rid, s); markDirty();
   return s;
@@ -176,11 +180,14 @@ const rankOf = (p, id) => p.save.skills?.[id] || 0;
 const styleOf = p => STYLE[p.profile.dept] || STYLE.magic;
 function recalc(p) {
   const st = styleOf(p), lv = p.save.level;
-  p.maxHp = Math.round((30 + (lv - 1) * 5) * st.hp * (1 + 0.1 * rankOf(p, 't_plating')));
-  p.maxMp = Math.round((20 + (lv - 1) * 4) * st.mp);
+  const sv = p.save; sv.gear ||= []; sv.equip ||= {}; sv.buffs ||= {}; sv.recipes ||= []; sv.gseq ||= 0;
+  p.eq = equipTotals(sv);
+  p.maxHp = Math.round((30 + (lv - 1) * 5) * st.hp * (1 + 0.1 * rankOf(p, 't_plating')) + (p.eq.hp || 0));
+  p.maxMp = Math.round((20 + (lv - 1) * 4) * st.mp + (p.eq.mp || 0));
   p.hp = Math.min(p.hp ?? p.maxHp, p.maxHp); p.mp = Math.min(p.mp ?? p.maxMp, p.maxMp);
 }
-const atkOf = p => (2 + p.save.level * 1.15) * (p.overloadUntil > Date.now() ? 1.3 : 1);
+const buffOn = (p, b) => (p.save.buffs?.[b] || 0) > Date.now();
+const atkOf = p => (2 + p.save.level * 1.15 + (p.eq?.atk || 0)) * (p.overloadUntil > Date.now() ? 1.3 : 1) * (buffOn(p, 'str') ? 1.25 : 1);
 const stats = p => {
   const s = p.save;
   const now = Date.now();
@@ -189,6 +196,8 @@ const stats = p => {
     skills: s.skills || {}, spec: s.spec || null, points: skillPoints(s.level) - spentPoints(s.skills), atk: Math.round(atkOf(p) * 10) / 10,
     cds: Object.fromEntries(Object.entries(p.cds || {}).filter(([, t]) => t > now).map(([k, t]) => [k, t - now])),
     shield: p.shield && p.shield.until > now ? Math.round(p.shield.amt) : 0,
+    gear: s.gear || [], equip: s.equip || {}, eq: p.eq || {}, recipes: s.recipes || [],
+    buffs: Object.fromEntries(Object.entries(s.buffs || {}).filter(([, t]) => t > now).map(([k, t]) => [k, t - now])),
   };
 };
 const maxHpOf = level => 30 + (level - 1) * 5;
@@ -275,15 +284,28 @@ function hitMonster(p, mon, base, element, now, opt = {}) {
   let mult = elemMult(element, def.element);
   const weak = mult > 1, resist = mult < 1;
   if (weak) mult += 0.15 * rankOf(p, 'm_attune');
-  const dmg = Math.max(1, Math.round(base * mult * (0.9 + Math.random() * 0.2)));
+  if (element && element !== 'arcane') mult *= 1 + ((p.eq?.[element] || 0) + (p.eq?.allel || 0)) / 100;
+  const crit = !opt.dot && Math.random() * 100 < (p.eq?.crit || 0) + 3;
+  const dmg = Math.max(1, Math.round(base * mult * (crit ? 1.6 : 1) * (0.9 + Math.random() * 0.2)));
   mon.hp -= dmg;
   mon.target = p.id;
   (mon.hitters ??= new Set()).add(p.id);
   if (opt.slow) mon.slowUntil = now + opt.slow;
   if (opt.stun) mon.stunUntil = now + opt.stun;
   if (opt.poison) mon.poison = { until: now + opt.poison, dps: opt.poisonDps, owner: p.id, next: now + 500 };
-  toMap(p.map, { t: 'hit', id: mon.id, dmg, el: element || null, weak, resist, dot: !!opt.dot });
+  toMap(p.map, { t: 'hit', id: mon.id, dmg, el: element || null, weak, resist, dot: !!opt.dot, crit });
   if (mon.hp <= 0) killMonster(p, mon, now); else bossPhases(p, mon, now);
+}
+// 장비 떨어뜨리기: 보통 5%, 도깨비불 7%, 보스는 반드시 (희귀 이상). 행운의 물약이면 더 잘 나온다.
+function dropGear(p, mon, def) {
+  const luck = buffOn(p, 'luck');
+  const chance = def.boss ? 1 : (mon.kind === 'shade' ? 0.07 : 0.05) * (luck ? 1.6 : 1);
+  if (Math.random() > chance) return;
+  const sv = p.save;
+  if (sv.gear.length >= GEAR_MAX) { send(p.ws, { t: 'system', text: '장비 가방이 가득 차서 장비를 줍지 못했어요. (최대 30개)' }); return; }
+  const it = { uid: ++sv.gseq, ...rollGear(mon.lv + randi(0, 1), Math.random, { boss: def.boss, luck }) };
+  sv.gear.push(it); markDirty();
+  send(p.ws, { t: 'gearDrop', item: it });
 }
 function killMonster(me, mon, now) {
   const def = MONSTERS[mon.kind];
@@ -300,6 +322,7 @@ function killMonster(me, mon, now) {
     const got = give(p, def.drops);
     addExp(p, exp);
     send(p.ws, { t: 'loot', items: got, gold, exp, from: def.name });
+    dropGear(p, mon, def);
     questEvent(p, 'kill', mon.kind);
     sync(p);
   }
@@ -431,11 +454,108 @@ let summonSeq = 0;
 const pubSummon = s => ({ id: s.id, owner: s.owner, x: s.x, y: s.y, left: s.until - Date.now() });
 // 몬스터가 학생을 때릴 때: 장갑, 보호막
 function hurtPlayer(tgt, dmg, now) {
-  const armor = (styleOf(tgt).armor || 0) + 0.08 * rankOf(tgt, 't_plating');
+  const armor = Math.min(0.6, (styleOf(tgt).armor || 0) + 0.08 * rankOf(tgt, 't_plating') + (tgt.eq?.armor || 0) / 100 + (buffOn(tgt, 'guard') ? 0.15 : 0));
   let d = Math.max(1, Math.round(dmg * (1 - armor)));
   if (tgt.shield && tgt.shield.until > now && tgt.shield.amt > 0) { const ab = Math.min(tgt.shield.amt, d); tgt.shield.amt -= ab; d -= ab; }
   tgt.hp -= d;
   return d;
+}
+
+// ── 장비: 입기, 벗기, 강화, 팔기 ──
+function gearAction(p, m) {
+  const sv = p.save;
+  if (m.t === 'unequip') { if (SLOTS[m.slot]) { delete sv.equip[m.slot]; markDirty(); recalc(p); sync(p); } return; }
+  const it = sv.gear.find(g => g.uid === (m.uid | 0));
+  if (!it) return;
+  if (m.t === 'equip') { sv.equip[it.slot] = it.uid; markDirty(); recalc(p); sync(p); return; }
+  if (m.t === 'sellGear') {
+    if (Object.values(sv.equip).includes(it.uid)) { send(p.ws, { t: 'system', text: '입고 있는 장비는 팔 수 없어요.' }); return; }
+    const price = gearPrice(it);
+    sv.gear = sv.gear.filter(g => g !== it); sv.gold += price; markDirty();
+    send(p.ws, { t: 'system', text: `${gearName(it, p.profile.dept)}을(를) ${price} G에 팔았어요.` }); sync(p); return;
+  }
+  if (m.t === 'enhance') {
+    if (it.plus >= PLUS_MAX) return;
+    const cost = enhanceCost(it);
+    for (const [k, n] of Object.entries(cost)) if ((k === 'gold' ? sv.gold : sv.inv[k] || 0) < n) { send(p.ws, { t: 'system', text: '강화 재료가 모자라요.' }); return; }
+    for (const [k, n] of Object.entries(cost)) { if (k === 'gold') sv.gold -= n; else sv.inv[k] -= n; }
+    const ok = Math.random() < ENHANCE_CHANCE[it.plus];
+    if (ok) it.plus++;
+    markDirty(); recalc(p);
+    send(p.ws, { t: 'enhanced', ok, uid: it.uid, plus: it.plus });
+    sync(p);
+  }
+}
+// ── 연금 가마솥 (기숙사 공용실) ──
+const CAULDRON = { map: 'dorm', x: 45, y: 150 };
+function brew(p, m) {
+  const sv = p.save;
+  if (p.map !== CAULDRON.map || Math.hypot(p.x - CAULDRON.x, p.y - CAULDRON.y) > 44) { send(p.ws, { t: 'system', text: '기숙사 공용실의 가마솥 곁에서 끓일 수 있어요.' }); return; }
+  const items = Array.isArray(m.items) ? m.items.map(String).slice(0, 3) : [];
+  const n = Math.max(1, Math.min(10, m.n | 0));
+  if (!items.length || items.some(k => !ITEMS[k])) return;
+  const need = {};
+  items.forEach(k => { need[k] = (need[k] || 0) + n; });
+  for (const [k, c] of Object.entries(need)) if ((sv.inv[k] || 0) < c) { send(p.ws, { t: 'system', text: `${ITEMS[k].name}이(가) 모자라요.` }); return; }
+  for (const [k, c] of Object.entries(need)) sv.inv[k] -= c;
+  const r = matchRecipe(items), out = {};
+  if (r) {
+    for (const [k, c] of Object.entries(r.out)) out[k] = c * n;
+    if (p.profile.dept === 'alchemy') { const first = Object.keys(r.out)[0]; for (let i = 0; i < n; i++) if (Math.random() < 0.3) out[first]++; }
+  } else out.sludge = n;
+  for (const [k, c] of Object.entries(out)) sv.inv[k] = (sv.inv[k] || 0) + c;
+  const discovered = !!r && !sv.recipes.includes(r.id);
+  if (discovered) sv.recipes.push(r.id);
+  addExp(p, r ? 3 * n : 1);
+  markDirty();
+  send(p.ws, { t: 'brewed', ok: !!r, recipe: r?.id || null, out, n, discovered });
+  sync(p);
+}
+// ── 낚시 ──
+function waterNear(mapId, x, y) {
+  const mm = MAPS[mapId];
+  if (!mm?.tiles) return null;
+  let best = null;
+  for (let dy = -28; dy <= 28; dy += 4) for (let dx = -28; dx <= 28; dx += 4) {
+    const tx = Math.floor((x + dx) / 16), ty = Math.floor((y + dy) / 16);
+    if (tx < 0 || ty < 0 || tx >= mm.tw || ty >= mm.th || mm.tiles[ty * mm.tw + tx] !== TILE.WATER) continue;
+    const d = Math.hypot(dx, dy);
+    if (!best || d < best.d) best = { d, x: x + dx, y: y + dy };
+  }
+  return best;
+}
+function fishing(p, m, now) {
+  const F = p.fishing;
+  if (m.t === 'fishCancel') { p.fishing = null; return; }
+  if (m.t === 'fish') {
+    if (F || p.auto) return;
+    const w = waterNear(p.map, p.x, p.y);
+    if (!w) { send(p.ws, { t: 'system', text: '물가에 서야 낚시를 할 수 있어요.' }); return; }
+    const zone = p.map === 'forest' ? zoneAt(MAPS.forest, p.x, p.y)?.id : null;
+    const fish = pickFish(Math.random, { where: p.map === 'campus' ? 'campus' : zone === 'river' ? 'river' : 'forest', night: isNight(now), luck: buffOn(p, 'luck') });
+    const wait = rand(1800, 5200);
+    p.fishing = { fish, x: p.x, y: p.y, biteAt: now + wait, stage: 'wait' };
+    send(p.ws, { t: 'fishCast', bite: Math.round(wait), bx: Math.round(w.x), by: Math.round(w.y) });
+    return;
+  }
+  if (!F) return;
+  if (m.t === 'fishHook') {
+    if (F.stage !== 'wait') return;
+    if (now < F.biteAt - 150) { p.fishing = null; send(p.ws, { t: 'fishOver', why: 'early' }); return; }
+    if (now > F.biteAt + 1400) { p.fishing = null; send(p.ws, { t: 'fishOver', why: 'late' }); return; }
+    F.stage = 'fight'; F.fightAt = now;
+    send(p.ws, { t: 'fishFight', diff: F.fish.diff });
+    return;
+  }
+  if (m.t === 'fishEnd') {
+    p.fishing = null;
+    if (F.stage !== 'fight' || !m.ok || now - F.fightAt < 1500 || now - F.fightAt > 40000) { send(p.ws, { t: 'fishOver', why: 'lost' }); return; }
+    const id = F.fish.id;
+    p.save.inv[id] = (p.save.inv[id] || 0) + 1;
+    addExp(p, 2 + F.fish.diff * 2); markDirty();
+    send(p.ws, { t: 'fishCaught', item: id });
+    sync(p);
+  }
 }
 
 // ── 자동 사냥 (방치): 켠 자리 근처에서 서버가 대신 싸우고 채집한다 ──
@@ -799,6 +919,7 @@ wss.on('connection', (ws, req) => {
 
     if (m.t === 'move') {
       if (me.auto) return; // 자동 사냥 중에는 서버가 움직인다
+      if (me.fishing && Math.hypot((Number(m.x) || me.x) - me.fishing.x, (Number(m.y) || me.y) - me.fishing.y) > 6) { me.fishing = null; send(ws, { t: 'fishOver', why: 'move' }); }
       const b = map.bounds;
       me.x = Math.max(b.x1, Math.min(b.x2, Number(m.x) || me.x));
       me.y = Math.max(b.y1, Math.min(b.y2, Number(m.y) || me.y));
@@ -901,13 +1022,20 @@ wss.on('connection', (ws, req) => {
       sync(me);
     } else if (m.t === 'use') {
       const item = String(m.item), def = ITEMS[item];
-      if (!def?.heal || !(save.inv[item] > 0)) return;
-      if (me.hp >= me.maxHp) { send(ws, { t: 'system', text: '체력이 이미 가득해요.' }); return; }
-      save.inv[item]--;
-      const before = me.hp;
-      me.hp = Math.min(me.maxHp, me.hp + def.heal);
-      markDirty();
-      toMap(me.map, { t: 'fx', kind: 'heal', id: me.id, amount: me.hp - before });
+      if (!def || !(save.inv[item] > 0)) return;
+      if (def.heal) {
+        if (me.hp >= me.maxHp) { send(ws, { t: 'system', text: '체력이 이미 가득해요.' }); return; }
+        const before = me.hp; me.hp = Math.min(me.maxHp, me.hp + def.heal);
+        toMap(me.map, { t: 'fx', kind: 'heal', id: me.id, amount: Math.round(me.hp - before) });
+      } else if (def.mana) {
+        if (me.mp >= me.maxMp) { send(ws, { t: 'system', text: '마나가 이미 가득해요.' }); return; }
+        me.mp = Math.min(me.maxMp, me.mp + def.mana);
+      } else if (def.buff) {
+        const [b, secs] = def.buff;
+        save.buffs[b] = Math.max(now, save.buffs[b] || 0) + secs * 1000;
+        send(ws, { t: 'system', text: `${def.name}을(를) 마셨어요. ${def.desc}` });
+      } else return;
+      save.inv[item]--; markDirty();
       sync(me);
     } else if (m.t === 'gather') {
       const w = world[me.map];
@@ -919,6 +1047,12 @@ wss.on('connection', (ws, req) => {
     } else if (m.t === 'attack') {
       if (me.auto) return;
       attack(me, world[me.map]?.monsters[m.id | 0], now);
+    } else if (m.t === 'equip' || m.t === 'unequip' || m.t === 'enhance' || m.t === 'sellGear') {
+      gearAction(me, m);
+    } else if (m.t === 'brew') {
+      brew(me, m);
+    } else if (m.t === 'fish' || m.t === 'fishHook' || m.t === 'fishEnd' || m.t === 'fishCancel') {
+      fishing(me, m, now);
     } else if (m.t === 'choose') {
       const id = String(m.id), pick = m.pick | 0, n = me.choices?.get(id);
       if (n == null || pick < 0 || pick >= n) return;
@@ -1014,13 +1148,17 @@ setInterval(() => {
     if (p.auto) autoStep(p, now);
     // 마나 회복, 수리 드론
     const before = Math.floor(p.mp);
-    p.mp = Math.min(p.maxMp, p.mp + (1 + p.maxMp * 0.05) * (1 + 0.3 * rankOf(p, 'm_flow')) * DT);
+    p.mp = Math.min(p.maxMp, p.mp + (1 + p.maxMp * 0.05) * (1 + 0.3 * rankOf(p, 'm_flow') + (p.eq?.regen || 0) / 100) * DT);
+    if (buffOn(p, 'regen') && p.hp < p.maxHp && now >= (p.regenNext || 0)) {
+      p.regenNext = now + 1000; const b = p.hp; p.hp = Math.min(p.maxHp, p.hp + p.maxHp * 0.02);
+      toMap(p.map, { t: 'fx', kind: 'heal', id: p.id, amount: Math.round(p.hp - b) }); send(p.ws, { t: 'vitals', hp: Math.ceil(p.hp), mp: Math.floor(p.mp) });
+    }
     if (p.droneUntil > now && now >= p.droneNext) {
       p.droneNext = now + 1000;
       const b = p.hp; p.hp = Math.min(p.maxHp, p.hp + p.maxHp * SKILLS.t_drone.heal * rankMult(rankOf(p, 't_drone')));
       if (p.hp > b) toMap(p.map, { t: 'fx', kind: 'heal', id: p.id, amount: Math.round(p.hp - b) });
     }
-    if (Math.floor(p.mp) !== before || p.droneUntil > now) { p.syncAt ??= 0; if (now - p.syncAt > 500) { p.syncAt = now; send(p.ws, stats(p)); } }
+    if (Math.floor(p.mp) !== before || p.droneUntil > now) { p.syncAt ??= 0; if (now - p.syncAt > 500) { p.syncAt = now; send(p.ws, { t: 'vitals', hp: Math.ceil(p.hp), mp: Math.floor(p.mp) }); } }
   }
   for (const [mapId, w] of Object.entries(world)) {
     // 독안개

@@ -96,6 +96,40 @@
   .bag { position:absolute; right:10px; top:10px; width:min(300px, 80%); background:var(--paper); color:var(--paper-ink); border:4px solid #5a3a28; box-shadow:4px 4px 0 #0b0f1c; }
   .bag-head { display:flex; justify-content:space-between; align-items:center; padding:6px 10px; background:#e8d4ac; border-bottom:3px solid #5a3a28; }
   .bag-head button { background:none; border:none; color:var(--paper-ink); font-size:12px; }
+  .bag { width:min(380px, 86%); max-height:calc(100% - 20px); overflow:auto; }
+  .btabs { display:flex; gap:4px; padding:6px 10px 0; }
+  .btab { flex:1; font:inherit; font-size:12px; padding:5px; background:#e8d8b8; border:2px solid #5a3a28; color:#5a3a28; }
+  .btab.on { background:#5a3a28; color:#fff; }
+  .gearbox { padding:8px 10px 10px; font-size:12px; }
+  .gslots { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; margin-bottom:8px; }
+  .gslot { background:#fffaf0; border:2px dashed #c9a870; min-height:74px; padding:4px; text-align:center; font-size:11px; }
+  .gslot.full { border-style:solid; }
+  .gslot canvas, .grow canvas { image-rendering:pixelated; }
+  .grow { display:grid; grid-template-columns:36px 1fr auto; gap:6px; align-items:center; background:#fffaf0; border:2px solid #e0cba0; padding:4px; margin-bottom:4px; }
+  .grow b { font-size:12px; text-shadow:0 0 1px #000; }
+  .grow small { display:block; font-size:10px; color:#6a5040; line-height:1.35; }
+  .grow .up { color:#2a8a3a; } .grow .down { color:#b8303a; }
+  .gbtns { display:flex; flex-direction:column; gap:2px; }
+  .gbtns button { font-size:10px; padding:2px 5px; border:2px solid #1e3a80; background:#3b6fd8; color:#fff; }
+  .gbtns button.sub { background:#e8d8b8; color:#5a3a28; border-color:#5a3a28; }
+  .buffs { font-size:12px; margin-right:6px; }
+  .brew-top { display:grid; grid-template-columns:70px 1fr; gap:8px; padding:8px 10px; }
+  .pot { position:relative; width:64px; height:60px; background:#2a2438; border-radius:0 0 30px 30px; border:3px solid #1a1020; overflow:hidden; }
+  .pot::before { content:''; position:absolute; left:4px; right:4px; top:6px; height:14px; border-radius:50%; background:#6ad06a; }
+  .pot.boil::before { background:#b8f06a; }
+  .pot .bub { position:absolute; width:8px; height:8px; border-radius:50%; background:#b8f0a0; left:14px; top:14px; opacity:0; }
+  .pot.boil .bub { animation:bub .7s infinite; } .pot.boil .b2 { left:34px; animation-delay:.25s; } .pot.boil .b3 { left:24px; animation-delay:.5s; }
+  @keyframes bub { 0% { transform:translateY(0); opacity:1; } 100% { transform:translateY(-14px); opacity:0; } }
+  .bslots { display:flex; gap:4px; } .bslot { width:42px; height:42px; background:#fffaf0; border:2px dashed #c9a870; display:flex; align-items:center; justify-content:center; cursor:pointer; }
+  .bslot canvas, .bings canvas { image-rendering:pixelated; }
+  .bact { display:flex; gap:3px; align-items:center; margin-top:5px; font-size:11px; flex-wrap:wrap; }
+  .bact button { font-size:11px; padding:2px 6px; border:2px solid #5a3a28; background:#e8d8b8; color:#5a3a28; }
+  .bact .bn.on { background:#5a3a28; color:#fff; } #brew-go { background:#4cae64; color:#fff; border-color:#2a7a3a; }
+  .bres { font-size:11px; color:#6a5040; margin-top:4px; min-height:30px; }
+  .bings { display:flex; flex-wrap:wrap; gap:4px; padding:4px 10px; }
+  .bings button { display:inline-flex; flex-direction:row; align-items:center; gap:3px; font-size:11px; padding:2px 6px 2px 2px; background:#fffaf0; border:2px solid #e0cba0; white-space:nowrap; width:auto; }
+  .brow { display:grid; grid-template-columns:1fr auto; gap:6px; align-items:center; background:#fffaf0; border:2px solid #e0cba0; padding:4px 6px; margin-bottom:3px; }
+  .brow .dbtns button { white-space:nowrap; }
   .bag-grid { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; padding:10px; font-size:12px; }
   .cell { background:#fffaf0; border:2px solid #c9b28a; display:flex; flex-direction:column; align-items:center; padding:4px 2px; position:relative; }
   .cell b { position:absolute; right:4px; top:2px; font-size:12px; color:#7a2a3c; }
@@ -162,6 +196,10 @@
   @keyframes blink { 50% { opacity:.3; } }
   .chapter { position:absolute; left:50%; top:38%; transform:translate(-50%,-50%); padding:14px 28px; background:rgba(20,16,36,0.9); border:3px solid #d9b25a; color:#ffe8a0; font-size:22px; z-index:6; text-align:center; pointer-events:none; }
   .chapter small { display:block; font-size:12px; color:#c8c0e0; margin-bottom:4px; }
+  .setpop { left:auto; right:10px; width:min(260px, 80%); }
+  .sets { padding:10px 12px; display:flex; flex-direction:column; gap:8px; font-size:13px; }
+  .sets label { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .sets small { font-size:11px; color:#6a5040; line-height:1.5; }
   .pop.idle { left:50%; top:30%; transform:translate(-50%, 0); width:min(320px, 86%); }
   .idle-body { padding:10px 12px 14px; line-height:1.7; font-size:14px; }
   .pop.visit { position:absolute; left:10px; top:10px; width:min(260px, 80%); background:var(--paper); color:var(--paper-ink); border:4px solid #5a3a28; box-shadow:4px 4px 0 #0b0f1c; z-index:2; }
@@ -246,12 +284,13 @@
       <div class="bars">
         <span class="lbl">HP</span><span class="gauge hp"><i id="hp-fill"></i></span><span class="num" id="hp-text">30/30</span>
         <span class="lbl">MP</span><span class="gauge mp"><i id="mp-fill"></i></span><span class="num" id="mp-text">20/20</span>
+        <span class="buffs" id="buffs"></span>
         <span class="lbl">Lv.<b id="lv">1</b></span><span class="gauge exp"><i id="exp-fill"></i></span>
       </div>
     </div>
     <div>접속 <b id="hud-online">1</b>명</div>
     <div>🪙 <b id="gold">0</b> G</div>
-    <div class="btns"><button id="auto-btn" class="hidden">⚔ 자동 사냥 (T)</button><button id="skill-btn">✨ 스킬 (K)</button><button id="bag-btn">가방 (I)</button><button id="visit-btn">방 놀러가기</button><button id="decor-btn" class="hidden">🪑 방 꾸미기</button><button id="edit">캐릭터 바꾸기</button></div>
+    <div class="btns"><button id="auto-btn" class="hidden">⚔ 자동 사냥 (T)</button><button id="set-btn" title="소리 설정">⚙</button><button id="skill-btn">✨ 스킬 (K)</button><button id="bag-btn">가방 (I)</button><button id="visit-btn">방 놀러가기</button><button id="decor-btn" class="hidden">🪑 방 꾸미기</button><button id="edit">캐릭터 바꾸기</button></div>
   </div>
   <div class="main">
   <div>
@@ -285,9 +324,25 @@
       <div class="sc-body" id="sc-body"><b id="sc-name"></b><p id="sc-text"></p><span class="sc-next">▼ 클릭 · Space</span></div>
     </div>
     <div class="chapter hidden" id="chapter"></div>
+    <div class="bag shop brew hidden" id="brew">
+      <div class="bag-head"><b>🧪 연금 가마솥</b><button id="brew-close">닫기 ✕</button></div>
+      <div class="brew-top">
+        <div class="pot" id="pot"><div class="bub"></div><div class="bub b2"></div><div class="bub b3"></div></div>
+        <div><div class="bslots" id="bslots"></div><div class="bact"><span>몇 번?</span><button data-n="1" class="bn on">×1</button><button data-n="5" class="bn">×5</button><button data-n="10" class="bn">×10</button><button id="brew-go">보글보글 끓이기</button></div><div class="bres" id="bres">재료를 1~3칸 넣고 끓여 보세요. 처음 보는 조합은 직접 찾아내야 해요.</div></div>
+      </div>
+      <div class="qhead">재료 (눌러서 넣기)</div><div class="bings" id="bings"></div>
+      <div class="qhead">조합법 책</div><div class="dlist slist" id="book"></div>
+    </div>
+    <div class="pop visit setpop hidden" id="setpop">
+      <div class="bag-head"><b>⚙ 설정</b><button id="set-close">닫기 ✕</button></div>
+      <div class="sets"><label>🎵 음악 <input type="range" id="vol-music" min="0" max="1" step="0.05"></label><label>🔊 효과음 <input type="range" id="vol-sfx" min="0" max="1" step="0.05"></label>
+      <small>게임 속 하루는 현실 24분이에요. 밤(20시~5시)에는 가로등이 켜지고, 밤에만 잡히는 물고기가 있어요.</small></div>
+    </div>
     <div class="bag hidden" id="bag">
       <div class="bag-head"><b>가방</b><button id="bag-close">닫기 ✕</button></div>
+      <div class="btabs"><button class="btab on" data-t="items">재료·물약</button><button class="btab" data-t="gear">⚔ 장비</button></div>
       <div class="bag-grid" id="bag-grid"></div>
+      <div class="gearbox hidden" id="gearbox"></div>
     </div>
   </div>
   <div class="skillbar" id="skillbar"></div>

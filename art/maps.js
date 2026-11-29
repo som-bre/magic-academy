@@ -10,6 +10,18 @@ export const ITEMS = {
   stardust: { name: '별가루', icon: 'stardust', price: 12 },
   potion: { name: '체력 물약', icon: 'potion', price: 4, heal: 15, desc: '체력 15 회복' },
   bigPotion: { name: '큰 체력 물약', icon: 'bigpotion', price: 10, heal: 40, desc: '체력 40 회복' },
+  manaPotion: { name: '마나 물약', icon: 'potion:#4a8cf0', price: 6, mana: 30, desc: '마나 30 회복' },
+  strPotion: { name: '힘의 물약', icon: 'potion:#e8603a', price: 15, buff: ['str', 300], desc: '5분 동안 공격력 +25%' },
+  guardPotion: { name: '수호 물약', icon: 'potion:#8a8ad8', price: 15, buff: ['guard', 300], desc: '5분 동안 받는 피해 -15%' },
+  luckPotion: { name: '행운의 물약', icon: 'potion:#5fce5a', price: 30, buff: ['luck', 600], desc: '10분 동안 장비와 좋은 물고기가 잘 나와요' },
+  fishSoup: { name: '생선 수프', icon: 'soup', price: 10, buff: ['regen', 90], desc: '90초 동안 매초 체력 2% 회복' },
+  sludge: { name: '검은 슬러지', icon: 'sludge', price: 1, desc: '조합에 실패한 찌꺼기' },
+  carp: { name: '붕어', icon: 'fish:#8a9a6a:#6a7a4a', price: 4, fish: true },
+  trout: { name: '무지개 송어', icon: 'fish:#d88a9a:#6a9fd0', price: 8, fish: true },
+  koi: { name: '별빛 잉어', icon: 'fish:#f0e6c8:#ffd25a', price: 25, fish: true },
+  catfish: { name: '반딧불 메기', icon: 'fish:#5a5070:#d8f06a', price: 20, fish: true },
+  eel: { name: '수정 장어', icon: 'fish:#8fd0f0:#8f7af0', price: 32, fish: true },
+  goldfish: { name: '황금 비늘 물고기', icon: 'fish:#ffc83a:#ff8a3a', price: 150, fish: true },
 };
 // price 는 상점에 팔 때 받는 값
 

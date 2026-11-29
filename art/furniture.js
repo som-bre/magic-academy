@@ -321,6 +321,30 @@ export function clock() {
 // ─── 채집 아이콘 (16x16) ───
 export function icon(kind) {
   const p = new Pix(16, 16);
+  if (kind.startsWith('fish:')) {
+    const [, body, fin] = kind.split(':');
+    p.ellipseBox(1, 5, 11, 7, body);
+    p.rows(4, [[12, 13], [12, 14], [11, 15], [11, 15], [11, 15], [12, 14], [12, 13]], fin);
+    p.rows(3, [[5, 7], [4, 8]], fin);
+    p.hline(2, 10, 10, light(body, 0.35)); p.set(3, 7, '#1a1030'); p.set(5, 6, light(body, 0.6)); p.vline(7, 6, 10, dark(body, 0.2));
+    return p.outline();
+  }
+  if (kind.startsWith('potion:')) {
+    const L = kind.split(':')[1];
+    p.ellipseBox(3, 6, 10, 9, '#cfe7f2'); p.rect(6, 3, 4, 4, '#cfe7f2'); p.rect(6, 1, 4, 2, '#a8774f');
+    for (let y = 9; y < 16; y++) for (let x = 0; x < 16; x++) if (p.get(x, y) === '#cfe7f2') p.set(x, y, y === 9 ? light(L, 0.35) : L);
+    p.set(5, 8, '#ffffff'); p.set(5, 9, '#ffffff');
+    return p.outline();
+  }
+  if (kind === 'soup') {
+    p.ellipseBox(1, 7, 14, 8, '#b8603a'); p.ellipseBox(2, 6, 12, 4, '#e8b060'); p.set(5, 7, '#f0d090'); p.set(9, 8, '#6aa84a'); p.set(11, 7, '#f0e6c8');
+    [[5, 2], [8, 1], [11, 3]].forEach(([x, y]) => { p.set(x, y, '#e8e4f0'); p.set(x, y + 1, '#c8c4d8'); });
+    return p.outline();
+  }
+  if (kind === 'sludge') {
+    p.ellipseBox(2, 7, 12, 8, '#2a2438'); p.ellipseBox(4, 5, 6, 5, '#3a3448'); p.set(6, 7, '#5a5070'); p.set(10, 9, '#4a8a3a'); p.set(4, 11, '#6a4a8a');
+    return p.outline();
+  }
   if (kind === 'herb') {
     p.vline(8, 7, 14, '#3f7a3a');
     p.ellipseBox(2, 2, 7, 5, '#5fae4f'); p.ellipseBox(8, 1, 6, 6, '#5fae4f'); p.ellipseBox(4, 7, 5, 4, '#4f9a45'); p.ellipseBox(9, 7, 5, 4, '#4f9a45');
