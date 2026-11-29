@@ -23,6 +23,9 @@ export const NODE_KINDS = {
 // 몬스터: drops = [아이템, 최소, 최대, 확률]
 export const MONSTERS = {
   slime: { name: '젤리 슬라임', element: 'water', hp: 10, dmg: 2, speed: 16, exp: 5, gold: [2, 4], drops: [['jelly', 1, 1, 1]], respawn: 12 },
+  shade: { name: '그림자 도깨비불', element: 'fire', hp: 12, dmg: 3, speed: 18, exp: 7, gold: [3, 5], drops: [['stardust', 1, 1, 0.08]], respawn: 14 },
+  shroomKing: { name: '그림자 버섯왕', element: 'nature', boss: true, hp: 60, dmg: 4, speed: 10, exp: 60, gold: [40, 60], drops: [['spore', 3, 5, 1], ['stardust', 1, 2, 1]], respawn: 45, hitCd: 1600, reach: 16 },
+  guardian: { name: '그림자 수호자', element: 'arcane', boss: true, hp: 100, dmg: 4, speed: 9, exp: 120, gold: [80, 120], drops: [['stardust', 3, 5, 1], ['crystal', 2, 4, 1]], respawn: 60, hitCd: 1600, reach: 18 },
   shroom: { name: '보라 버섯돌이', element: 'nature', hp: 16, dmg: 3, speed: 12, exp: 8, gold: [4, 7], drops: [['spore', 1, 1, 1], ['mushroom', 1, 1, 0.3]], respawn: 18 },
 };
 
@@ -66,6 +69,11 @@ export const SHOP = [
 export const SHOP_RANGE = 36;
 export const NPC_RANGE = 36;
 export const NPCS = {
+  campus: [
+    { id: 'sera', name: '세라 윈터벨', icon: '⚗️', x: 64 * 16, y: 58.6 * 16, look: { style: 'bob', hair: '#6b4a3a', eye: '#4caf6a', skin: 'fair', dept: 'alchemy', ears: 'human' } },
+    { id: 'kai', name: '카이 브람블', icon: '⚙️', x: 53.5 * 16, y: 44.4 * 16, look: { style: 'spiky', hair: '#2a2630', eye: '#e8962e', skin: 'tan', dept: 'magitech', ears: 'human' } },
+    { id: 'noel', name: '노엘 아스테어', icon: '📚', x: 17.5 * 16, y: 26.6 * 16, look: { style: 'long', hair: '#c9cde0', eye: '#9a6ad8', skin: 'peach', dept: 'magic', ears: 'elf' } },
+  ],
   dorm: [
     { id: 'shop', name: '행상인 모모', icon: '🛍', x: 70, y: 100, look: { style: 'wavy', hair: '#c95446', eye: '#e8962e', skin: 'peach', dept: 'magitech', ears: 'elf' } },
     { id: 'prof', name: '엘로딘 교수', icon: '📜', x: 150, y: 96, look: { style: 'curtain', hair: '#c9cde0', eye: '#7a84a4', skin: 'fair', dept: 'magic', ears: 'elf' } },

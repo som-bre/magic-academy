@@ -123,6 +123,18 @@
   .dbtns button:last-child { background:#4cae64; border-color:#2a7a3a; }
   .dbtns button:disabled { background:#cfc5b0; border-color:#b0a690; color:#fff8; cursor:default; }
   .btns button.on { background:#3a6a2a; color:#e8ffd8; border-color:#7dff8a; }
+  .scene { position:absolute; left:8px; right:8px; bottom:8px; min-height:118px; display:flex; gap:10px; background:rgba(20,16,36,0.94); border:3px solid #d9b25a; box-shadow:4px 4px 0 #0b0f1c; z-index:5; padding:8px 12px 8px 8px; cursor:pointer; }
+  .sc-pic { width:104px; height:104px; flex:none; background:#2a2440; border:2px solid #6a5a8a; display:flex; align-items:center; justify-content:center; overflow:hidden; font-size:52px; color:#ffe27a; }
+  .sc-pic canvas { width:111px; height:111px; image-rendering:pixelated; margin-top:18px; }
+  .sc-pic.shadow canvas { filter:brightness(.45) saturate(.4) sepia(.3) hue-rotate(220deg); }
+  .sc-body { flex:1; position:relative; color:#f4ecdc; }
+  .sc-body b { color:#ffd25a; font-size:15px; }
+  .sc-body p { margin:6px 0 0; font-size:15px; line-height:1.65; min-height:52px; }
+  .sc-body p.narr { color:#c8c0e0; font-style:italic; }
+  .sc-next { position:absolute; right:0; bottom:0; font-size:11px; color:#a89ac8; animation:blink 1s infinite; }
+  @keyframes blink { 50% { opacity:.3; } }
+  .chapter { position:absolute; left:50%; top:38%; transform:translate(-50%,-50%); padding:14px 28px; background:rgba(20,16,36,0.9); border:3px solid #d9b25a; color:#ffe8a0; font-size:22px; z-index:6; text-align:center; pointer-events:none; }
+  .chapter small { display:block; font-size:12px; color:#c8c0e0; margin-bottom:4px; }
   .pop.idle { left:50%; top:30%; transform:translate(-50%, 0); width:min(320px, 86%); }
   .idle-body { padding:10px 12px 14px; line-height:1.7; font-size:14px; }
   .pop.visit { position:absolute; left:10px; top:10px; width:min(260px, 80%); background:var(--paper); color:var(--paper-ink); border:4px solid #5a3a28; box-shadow:4px 4px 0 #0b0f1c; z-index:2; }
@@ -213,6 +225,11 @@
       <div class="sk-top" id="sk-top"></div>
       <div class="dlist slist" id="sk-list"></div>
     </div>
+    <div class="scene hidden" id="scene">
+      <div class="sc-pic" id="sc-pic"></div>
+      <div class="sc-body"><b id="sc-name"></b><p id="sc-text"></p><span class="sc-next">▼ 클릭 · Space</span></div>
+    </div>
+    <div class="chapter hidden" id="chapter"></div>
     <div class="bag hidden" id="bag">
       <div class="bag-head"><b>가방</b><button id="bag-close">닫기 ✕</button></div>
       <div class="bag-grid" id="bag-grid"></div>

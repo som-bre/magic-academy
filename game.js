@@ -9,6 +9,8 @@ import { OBJ, zoneAt } from './art/world.js';
 import { renderGround, objSprite, objKey, TILE_COLOR } from './art/worldart.js';
 import { ELEMENTS, BEATS, STYLE, SKILLS, SPECS, SPEC_LEVEL, SKILL_MAX, skillsOf, canLearn, RESET_COST } from './art/skills.js';
 import { Pix } from './art/engine.js';
+import { CAST, IDLE_TALK } from './art/story.js';
+import { shade, shroomKing, guardian, QOBJ_SPRITES } from './art/bestiary.js';
 const { icon, slime, shroomling } = F;
 
 const S = 3;                        // 화면 배율
@@ -140,7 +142,8 @@ function toggleAuto() {
 }
 const NODE_IMG = Object.fromEntries(Object.entries(NODE_SPRITES).map(([k, f]) => [k, { on: f(true), off: f(false) }]))
 const NODE_CANVAS = Object.fromEntries(Object.entries(NODE_IMG).map(([k, v]) => [k, { on: v.on.canvas(S), off: v.off.canvas(S), w: v.on.w, h: v.on.h }]));
-const MON_SPR = { slime: slime(), shroom: shroomling() };
+const MON_SPR = { slime: slime(), shroom: shroomling(), shade: shade(), shroomKing: shroomKing(), guardian: guardian() };
+const QOBJ_IMG = Object.fromEntries(Object.entries(QOBJ_SPRITES).map(([k, f]) => { const p = f(); return [k, { img: p.canvas(S), w: p.w, h: p.h }]; }));
 const MON_CANVAS = Object.fromEntries(Object.entries(MON_SPR).map(([k, p]) => [k, { img: p.canvas(S), w: p.w, h: p.h }]));
 
 // ── 가구 그림 ──
@@ -280,7 +283,14 @@ $('decor-pickup').addEventListener('click', () => {
 let shopTab = 'buy';
 const nearShop = () => { const m = me(); const n = npcsHere().find(x => x.id === 'shop'); return m && n && dist(m, n) <= SHOP_RANGE ? n : null; };
 const nearNpc = (id = null) => { const m = me(); if (!m) return null; return npcsHere().filter(n => (!id || n.id === id) && dist(m, n) <= NPC_RANGE).sort((a, b) => dist(m, a) - dist(m, b))[0] || null; };
-function openNpc(n) { if (n.id === 'shop') openShop(); else if (n.id === 'prof') openQuest(); }
+const mainReadyFor = id => !!quests?.main && quests.main.npc === id && quests.main.cur >= quests.main.n;
+function openNpc(n) {
+  if (n.id === 'shop') { openShop(); return; }
+  if (mainReadyFor(n.id)) { sendMsg({ t: 'claim', which: 'main' }); return; }
+  if (n.id === 'prof') { openQuest(); return; }
+  const lines = IDLE_TALK[n.id] || ['…'];
+  playScene([[n.id, lines[Math.floor(Math.random() * lines.length)]]]);
+}
 function openShop() { $('shop').classList.remove('hidden'); renderShop(); }
 function closeShop() { $('shop').classList.add('hidden'); }
 document.querySelectorAll('#shop .tab').forEach(b => b.addEventListener('click', () => { shopTab = b.dataset.tab; renderShop(); }));
@@ -331,7 +341,7 @@ function usePotion() {
 const rewardText = r => [r.gold && `${r.gold} G`, r.exp && `${r.exp} EXP`,
   ...Object.entries(r.items || {}).map(([k, n]) => `${ITEMS[k].name} ×${n}`),
   ...Object.entries(r.furn || {}).map(([k, n]) => `${FURNITURE[k].name} ×${n}`)].filter(Boolean).join(' · ');
-const questReady = () => !!quests && ((quests.main && quests.main.cur >= quests.main.n) || quests.daily.some(d => !d.claimed && d.cur >= d.n));
+const questReady = () => !!quests && (mainReadyFor('prof') || quests.daily.some(d => !d.claimed && d.cur >= d.n));
 function openQuest() { $('quest').classList.remove('hidden'); renderQuest(); }
 function closeQuest() { $('quest').classList.add('hidden'); }
 $('quest-close').addEventListener('click', closeQuest);
@@ -350,25 +360,27 @@ function renderTracker() {
   const box = $('tracker-list'); box.replaceChildren();
   if (!quests) return;
   if (quests.main) {
-    const r = progRow(quests.main);
-    if (quests.main.cur >= quests.main.n) { const h = document.createElement('div'); h.className = 'qhint'; h.textContent = '✔ 엘로딘 교수님께 보고하세요'; r.append(h); }
-    const tag = document.createElement('small'); tag.className = 'qtag'; tag.textContent = `본 과제 ${quests.main.idx + 1}/${quests.total}`;
+    const mm = quests.main, r = progRow(mm);
+    const ready = mm.cur >= mm.n;
+    if (mm.npc && (ready || mm.goal.type === 'talk')) { const h = document.createElement('div'); h.className = 'qhint'; h.textContent = `✔ ${mm.npcName}에게 말 걸기 (${mm.place})`; r.append(h); }
+    const tag = document.createElement('small'); tag.className = 'qtag'; tag.textContent = `📖 ${mm.ch}장 ${mm.chTitle} · ${mm.idx + 1}/${quests.total}`;
     r.prepend(tag); box.append(r);
   } else {
-    const done = document.createElement('div'); done.className = 'qdesc'; done.textContent = '본 과제를 모두 마쳤어요!'; box.append(done);
+    const done = document.createElement('div'); done.className = 'qdesc'; done.textContent = '📖 1막 「떨어진 별」을 모두 마쳤어요. 다음 이야기를 기다려 주세요!'; box.append(done);
   }
   quests.daily.forEach(q => { const r = progRow(q); const tag = document.createElement('small'); tag.className = 'qtag'; tag.textContent = '오늘의 의뢰'; r.prepend(tag); box.append(r); });
 }
 function renderQuest() {
   if ($('quest').classList.contains('hidden') || !quests) return;
   const m = quests.main;
-  $('quest-talk').textContent = m ? m.talk : '모든 과제를 마쳤군요. 정말 훌륭해요! 오늘의 의뢰도 잊지 말아요.';
+  $('quest-talk').textContent = m ? `📖 ${m.ch}장 「${m.chTitle}」 · ${m.title}` : '1막을 모두 마쳤군요. 정말 훌륭해요! 오늘의 의뢰도 잊지 말아요.';
   const box = $('quest-list'); box.replaceChildren();
   const btn = (label, ok, fn) => { const b = document.createElement('button'); b.textContent = label; b.disabled = !ok; b.onclick = fn; return b; };
   if (m) {
     const rw = document.createElement('div'); rw.className = 'qreward'; rw.textContent = `보상: ${rewardText(m.reward)}`;
     const wrap = document.createElement('div'); wrap.className = 'qact';
-    wrap.append(rw, btn('보고하기', m.cur >= m.n, () => sendMsg({ t: 'claim', which: 'main' })));
+    if (m.npc === 'prof') wrap.append(rw, btn('보고하기', m.cur >= m.n, () => sendMsg({ t: 'claim', which: 'main' })));
+    else { const w2 = document.createElement('small'); w2.textContent = m.npc ? `${m.npcName}에게 말을 걸어요 (${m.place})` : '목표를 채우면 바로 이어져요'; wrap.append(rw, w2); }
     box.append(progRow(m, wrap));
   }
   const h = document.createElement('div'); h.className = 'qhead'; h.textContent = '오늘의 의뢰 (매일 바뀌어요)'; box.append(h);
@@ -487,8 +499,9 @@ function connect() {
         logLine([{ text: m.on ? '⚔ 자동 사냥을 켰어요. 이 근처에서 알아서 싸우고 채집해요. 켜 둔 채 나가면 돌아왔을 때 보상을 받아요.' : m.why === 'faint' ? '자동 사냥이 멈췄어요. (기절)' : '자동 사냥을 껐어요.' }], 'sys');
         break;
       case 'idle': showIdle(m); break;
+      case 'scene': playScene(m.lines, m.after); break;
       case 'quests': quests = m; renderTracker(); renderQuest(); break;
-      case 'questDone': { const mm = me(); if (mm) float(mm.x, mm.y - 42, '과제 완료!', '#ffd25a', 1800); logLine([{ text: `📜 「${m.title}」 완료! 엘로딘 교수님께 보고하세요.` }], 'loot'); break; }
+      case 'questDone': { const mm = me(); if (mm) float(mm.x, mm.y - 42, '과제 완료!', '#ffd25a', 1800); logLine([{ text: `📜 「${m.title}」 완료! ${quests?.main?.npcName ? quests.main.npcName + '에게 말을 걸어요.' : '엘로딘 교수님께 보고하세요.'}` }], 'loot'); break; }
       case 'claimed': { const mm = me(); if (mm) float(mm.x, mm.y - 42, '보상 획득!', '#ffd25a', 1600); logLine([{ text: `📜 「${m.title}」 보고 완료 · ${rewardText(m.reward)}` }], 'loot'); break; }
       case 'shop': logLine([{ text: m.text }], 'loot'); { const mm = me(); if (mm) float(mm.x, mm.y - 36, '✓', '#ffd25a', 800); } break;
       case 'state':
@@ -579,7 +592,63 @@ function tryGather(n) {
   if (dist(m, n) <= GATHER_RANGE) { sendMsg({ t: 'gather', id: n.id }); pendingGather = null; target = null; }
   else { pendingGather = n.id; target = { x: n.x, y: n.y + 8 }; }
 }
+// ───────── 대사 장면 ─────────
+let sceneQ = [], sceneAfter = null, sceneTyping = null;
+const portraitCache = new Map();
+function portrait(who) {
+  if (who === 'me') return student(profile).canvas(3);
+  const c = CAST[who];
+  if (!c?.look) return null;
+  if (!portraitCache.has(who)) portraitCache.set(who, student(c.look).canvas(3));
+  return portraitCache.get(who);
+}
+function playScene(lines, after = null) {
+  sceneQ.push(...lines.map(l => [...l]));
+  if (after) sceneAfter = after;
+  if ($('scene').classList.contains('hidden')) nextLine();
+}
+function nextLine() {
+  const txt = $('sc-text');
+  if (sceneTyping) { clearInterval(sceneTyping); sceneTyping = null; txt.textContent = txt.dataset.full; return; }
+  const line = sceneQ.shift();
+  if (!line) {
+    $('scene').classList.add('hidden');
+    if (sceneAfter) { showChapter(sceneAfter); sceneAfter = null; }
+    return;
+  }
+  const [who, text] = line, c = who === 'me' ? { name: profile.name } : CAST[who] || { name: who };
+  $('scene').classList.remove('hidden');
+  const pic = $('sc-pic'); pic.replaceChildren(); pic.className = 'sc-pic' + (c.shadow ? ' shadow' : '');
+  const img = portrait(who);
+  if (img) pic.append(img.cloneNode ? (() => { const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height; cv.getContext('2d').drawImage(img, 0, 0); return cv; })() : img);
+  else pic.textContent = c.icon || '';
+  pic.style.display = img || c.icon ? '' : 'none';
+  $('sc-name').textContent = c.name || '';
+  txt.className = who === 'narr' || who === 'shard' ? 'narr' : '';
+  txt.dataset.full = text; txt.textContent = '';
+  let i = 0;
+  sceneTyping = setInterval(() => { i += 2; txt.textContent = text.slice(0, i); if (i >= text.length) { clearInterval(sceneTyping); sceneTyping = null; } }, 30);
+}
+function showChapter(title) {
+  const el = $('chapter'); el.replaceChildren();
+  const sm = document.createElement('small'); sm.textContent = '본 이야기'; el.append(sm, title);
+  el.classList.remove('hidden');
+  logLine([{ text: `📖 ${title}` }], 'loot');
+  setTimeout(() => el.classList.add('hidden'), 2600);
+}
+$('scene').addEventListener('click', nextLine);
+const sceneOpen = () => !$('scene').classList.contains('hidden');
+const nearQobj = () => {
+  const m = me(), g = quests?.main?.goal;
+  if (!m || !MAPS[mapId]?.qobjs || g?.type !== 'inspect') return null;
+  return MAPS[mapId].qobjs.find(o => o.id === g.obj && Math.hypot(m.x - o.x, m.y - o.y) <= 36) || null;
+};
+
 window.addEventListener('keydown', e => {
+  if (sceneOpen() && !$('game').classList.contains('hidden')) {
+    if ([' ', 'Enter', 'e', 'E', 'Escape'].includes(e.key)) { e.preventDefault(); nextLine(); }
+    return;
+  }
   if ($('game').classList.contains('hidden')) return;
   const typing = document.activeElement === $('chat-input');
   if (e.key === 'Enter' && !typing) { e.preventDefault(); $('chat-input').focus(); return; }
@@ -594,7 +663,7 @@ window.addEventListener('keydown', e => {
   if (e.key === 't' || e.key === 'T') { toggleAuto(); return; }
   if (e.key === 'k' || e.key === 'K') { toggleSkills(); return; }
   if (/^[1-5]$/.test(e.key)) { const id = barSkills()[+e.key - 1]; if (id) castSkill(id); return; }
-  if (e.key === 'e' || e.key === 'E') { const npc = nearNpc(); if (npc) openNpc(npc); else { const n = nearestNode(); if (n) tryGather(n); } }
+  if (e.key === 'e' || e.key === 'E') { const q = nearQobj(); if (q) { sendMsg({ t: 'inspect', id: q.id }); return; } const npc = nearNpc(); if (npc) openNpc(npc); else { const n = nearestNode(); if (n) tryGather(n); } }
   if (e.key === 'q' || e.key === 'Q') usePotion();
   if (e.key === ' ') { e.preventDefault(); const mo = nearestMonster(); if (mo) tryAttack(mo); }
   if (e.key === 'i' || e.key === 'I') $('bag').classList.toggle('hidden');
@@ -648,7 +717,9 @@ cv.addEventListener('pointerdown', e => {
   const npc = npcsHere().find(n => Math.abs(x - n.x) < 12 && y > n.y - 32 && y < n.y + 3);
   if (npc) { if (nearNpc(npc.id)) openNpc(npc); else { pendingNpc = npc.id; target = { x: npc.x, y: npc.y + 10 }; } return; }
   pendingNpc = null;
-  const mo = [...monsters.values()].find(m => m.alive && Math.abs(x - m.x) < 13 && y > m.y - 22 && y < m.y + 4);
+  const qo = (MAPS[mapId]?.qobjs || []).find(o => Math.abs(x - o.x) < 14 && y > o.y - 30 && y < o.y + 4);
+  if (qo && quests?.main?.goal?.obj === qo.id) { const mm = me(); if (mm && Math.hypot(mm.x - qo.x, mm.y - qo.y) <= 36) { sendMsg({ t: 'inspect', id: qo.id }); return; } target = { x: qo.x, y: qo.y + 10 }; return; }
+  const mo = [...monsters.values()].find(m => m.alive && Math.abs(x - m.x) < (MONSTERS[m.kind]?.boss ? 22 : 13) && y > m.y - (MONSTERS[m.kind]?.boss ? 44 : 22) && y < m.y + 4);
   if (mo) { tryAttack(mo); return; }
   const n = nodes.find(n => n.alive && Math.abs(x - n.x) < 12 && y > n.y - 20 && y < n.y + 4);
   if (n) { tryGather(n); return; }
@@ -1018,12 +1089,32 @@ function draw(now) {
     ...[...players.values()].map(p => ({ z: p.y + 0.5, kind: 'player', p })),
     ...npcsHere().map(n => ({ z: n.y, kind: 'npc', n })),
     ...summons.filter(sm => sm.until > now).map(sm => ({ z: sm.y, kind: 'summon', sm })),
+    ...(MAPS[mapId]?.qobjs || []).map(o => ({ z: o.y, kind: 'qobj', o })),
   ].sort((a, b) => a.z - b.z);
   for (const it of list) {
     if (it.kind === 'obj') {
       if (it.o.shadow) shadowAt(it.o.x + it.o.w / 2, it.o.z - 2, it.o.w / 2 - 3);
       ctx.drawImage(it.o.img || objImg(it.o.k, it.o.v), it.o.x * S, it.o.y * S);
       if (it.o.data && mine && Math.hypot(mine.x - (it.o.x + 11), mine.y - (it.o.y + 22)) < 90) signs.push(it.o);
+      continue;
+    }
+    if (it.kind === 'qobj') {
+      const o = it.o, c = QOBJ_IMG[o.id], active = quests?.main?.goal?.type === 'inspect' && quests.main.goal.obj === o.id;
+      if (active) {
+        const pulse = 0.35 + 0.25 * Math.sin(now / 250);
+        ctx.fillStyle = `rgba(255,226,122,${pulse})`; ctx.beginPath(); ctx.ellipse(o.x * S, (o.y - 2) * S, 16 * S, 7 * S, 0, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.drawImage(c.img, Math.round(o.x - c.w / 2) * S, Math.round(o.y - c.h + 1) * S);
+      if (active) {
+        ctx.font = 'bold 20px Galmuri11, monospace'; ctx.fillStyle = '#ffd25a'; ctx.strokeStyle = '#3a2418'; ctx.lineWidth = 4;
+        const by = (o.y - c.h - 6) * S - Math.abs(Math.sin(now / 250)) * 6; ctx.strokeText('!', o.x * S - 4, by); ctx.fillText('!', o.x * S - 4, by);
+        if (mine && Math.hypot(mine.x - o.x, mine.y - o.y) <= 36) {
+          ctx.font = '12px Galmuri11, monospace'; ctx.textBaseline = 'middle';
+          const t = `E 조사하기 · ${o.name}`, w = ctx.measureText(t).width + 12, y = (o.y - c.h - 18) * S;
+          ctx.fillStyle = 'rgba(30,60,20,0.85)'; roundRect(o.x * S - w / 2, y - 9, w, 18, 6); ctx.fill();
+          ctx.fillStyle = '#e8ffd8'; ctx.fillText(t, o.x * S - w / 2 + 6, y);
+        }
+      }
       continue;
     }
     if (it.kind === 'summon') {
@@ -1041,13 +1132,13 @@ function draw(now) {
       ctx.fillStyle = 'rgba(90,50,10,0.9)'; roundRect(tx - w / 2, ty - 10, w, 18, 8); ctx.fill();
       ctx.strokeStyle = '#ffd25a'; ctx.lineWidth = 1.5; ctx.stroke();
       ctx.fillStyle = '#ffe8a0'; ctx.fillText(label, tx - w / 2 + 7, ty - 1);
-      if (n.id === 'prof' && questReady()) {
+      if ((n.id === 'prof' && questReady()) || (n.id !== 'prof' && n.id !== 'shop' && (mainReadyFor(n.id) || (quests?.main?.npc === n.id && quests.main.goal.type === 'talk')))) {
         ctx.font = 'bold 22px Galmuri11, monospace'; ctx.fillStyle = '#ffd25a'; ctx.strokeStyle = '#3a2418'; ctx.lineWidth = 4;
         const by = ty - 30 - Math.abs(Math.sin(now / 250)) * 6; ctx.strokeText('!', tx - 4, by); ctx.fillText('!', tx - 4, by);
         ctx.font = '13px Galmuri11, monospace';
       }
       if (nearNpc(n.id)) {
-        const t = n.id === 'shop' ? 'E 상점 열기' : 'E 과제 보고', ww = ctx.measureText(t).width + 12, yy = ty - 24;
+        const t = n.id === 'shop' ? 'E 상점 열기' : n.id === 'prof' ? 'E 과제 보고' : 'E 말 걸기', ww = ctx.measureText(t).width + 12, yy = ty - 24;
         ctx.fillStyle = 'rgba(30,60,20,0.85)'; roundRect(tx - ww / 2, yy - 9, ww, 18, 6); ctx.fill();
         ctx.fillStyle = '#e8ffd8'; ctx.fillText(t, tx - ww / 2 + 6, yy);
       }
@@ -1078,7 +1169,14 @@ function draw(now) {
         if (m.st.includes('p')) { ctx.fillStyle = '#7dff6a'; for (let b = 0; b < 3; b++) { const t = (now / 500 + b / 3) % 1; ctx.globalAlpha = 1 - t; ctx.fillRect((px - 5 + b * 5) * S, (py - c.h - t * 10) * S, 5, 5); } ctx.globalAlpha = 1; }
         if (m.st.includes('t')) { ctx.font = '14px Galmuri11, monospace'; ctx.fillStyle = '#ffe04a'; ctx.fillText('★', (px - 6 + Math.sin(now / 120) * 5) * S, (py - c.h - 4) * S); }
       }
-      if (m.alive && (m.hp < m.maxHp || (mine && dist(mine, m) <= ATTACK_RANGE))) {
+      const boss = MONSTERS[m.kind]?.boss;
+      if (m.alive && boss) {
+        ctx.font = 'bold 13px Galmuri11, monospace'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+        ctx.fillStyle = '#ffb0c0'; ctx.strokeStyle = '#1a1020'; ctx.lineWidth = 4;
+        const label = `👑 ${MONSTERS[m.kind].name} Lv${m.lv}`;
+        ctx.strokeText(label, px * S, (py - c.h - 16) * S); ctx.fillText(label, px * S, (py - c.h - 16) * S); ctx.textAlign = 'left';
+        bar(px * S, (py - c.h - 8) * S, 110, m.hp / m.maxHp, '#d04060');
+      } else if (m.alive && (m.hp < m.maxHp || (mine && dist(mine, m) <= ATTACK_RANGE))) {
         bar(px * S, (py - c.h - 4) * S, 48, m.hp / m.maxHp, '#ff6b6b');
         const el = ELEMENTS[MONSTERS[m.kind]?.element];
         if (el) { ctx.font = '12px Galmuri11, monospace'; ctx.fillText(el.icon, px * S - 46, (py - c.h - 2) * S); }

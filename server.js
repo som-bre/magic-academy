@@ -14,6 +14,7 @@ import {
   QUESTS_MAIN, QUESTS_DAILY, DAILY_COUNT, NPC_RANGE,
 } from './art/maps.js';
 import { zoneAt } from './art/world.js';
+import { STORY, CHAPTERS, INTRO, CAST, NPC_PLACE } from './art/story.js';
 import { STYLE, SKILLS, SPECS, SPEC_LEVEL, elemMult, rankMult, canLearn, skillPoints, spentPoints, RESET_COST } from './art/skills.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
@@ -223,6 +224,7 @@ function hitMonster(p, mon, base, element, now, opt = {}) {
   const dmg = Math.max(1, Math.round(base * mult * (0.9 + Math.random() * 0.2)));
   mon.hp -= dmg;
   mon.target = p.id;
+  (mon.hitters ??= new Set()).add(p.id);
   if (opt.slow) mon.slowUntil = now + opt.slow;
   if (opt.stun) mon.stunUntil = now + opt.stun;
   if (opt.poison) mon.poison = { until: now + opt.poison, dps: opt.poisonDps, owner: p.id, next: now + 500 };
@@ -230,17 +232,24 @@ function hitMonster(p, mon, base, element, now, opt = {}) {
   if (mon.hp <= 0) killMonster(p, mon, now);
 }
 function killMonster(me, mon, now) {
-  const def = MONSTERS[mon.kind], save = me.save;
+  const def = MONSTERS[mon.kind];
   mon.alive = false; mon.hp = 0; mon.respawnAt = now + def.respawn * 1000; mon.target = null; mon.poison = null;
-  const [g0, g1] = monGold(def, mon.lv), exp = monExp(def, mon.lv);
-  const gold = randi(g0, g1);
-  save.gold += gold;
-  const got = give(me, def.drops);
-  addExp(me, exp);
-  questEvent(me, 'kill', mon.kind);
   toMap(me.map, { t: 'kill', id: mon.id, by: me.id });
-  send(me.ws, { t: 'loot', items: got, gold, exp, from: def.name });
-  sync(me);
+  // 보스는 같이 싸운 학생 모두가 보상과 과제 진행을 받는다
+  const who = def.boss ? [...(mon.hitters || [])].map(id => players.get(id)).filter(o => o && o.map === me.map) : [me];
+  if (!who.includes(me)) who.push(me);
+  mon.hitters = null;
+  for (const p of who) {
+    const [g0, g1] = monGold(def, mon.lv), exp = monExp(def, mon.lv);
+    const gold = randi(g0, g1);
+    p.save.gold += gold;
+    const got = give(p, def.drops);
+    addExp(p, exp);
+    send(p.ws, { t: 'loot', items: got, gold, exp, from: def.name });
+    questEvent(p, 'kill', mon.kind);
+    sync(p);
+  }
+  if (def.boss) toMap(me.map, { t: 'system', text: `${def.name}을(를) 물리쳤어요! (${who.map(p => p.profile.name).join(', ')})` });
 }
 const poisonDpsOf = (p, base) => base * (1 + 0.25 * rankOf(p, 'a_virulent'));
 const volatile = p => 1 + 0.15 * rankOf(p, 'a_volatile');
@@ -458,7 +467,7 @@ function idleReward(p) {
   if (!idle) return;
   const minutes = Math.min(IDLE_MAX_MIN, Math.floor((Date.now() - idle.since) / 60000));
   if (minutes < 1) return;
-  const spawns = (MAPS[idle.map]?.monsters || []).filter(s => idle.x >= s.zone.x1 - 80 && idle.x <= s.zone.x2 + 80 && idle.y >= s.zone.y1 - 80 && idle.y <= s.zone.y2 + 80);
+  const spawns = (MAPS[idle.map]?.monsters || []).filter(s => !MONSTERS[s.kind].boss && idle.x >= s.zone.x1 - 80 && idle.x <= s.zone.x2 + 80 && idle.y >= s.zone.y1 - 80 && idle.y <= s.zone.y2 + 80);
   if (!spawns.length) return;
   const kills = Math.floor(minutes * IDLE_KILLS_PER_MIN);
   if (kills < 1) return;
@@ -513,13 +522,19 @@ function goalProgress(save, goal, prog) {
     return { cur, n: need };
   }
   if (goal.type === 'room') return { cur: Math.min(goal.n, save.room.items.length), n: goal.n };
+  if (goal.type === 'talk') return { cur: 1, n: 1 };
+  if (goal.type === 'reach' || goal.type === 'inspect') return { cur: Math.min(1, prog), n: 1 };
   return { cur: Math.min(goal.n, prog), n: goal.n };
 }
 function questsView(save) {
-  const q = questState(save), md = QUESTS_MAIN[q.main];
+  const q = questState(save), md = STORY[q.main];
   return {
-    t: 'quests', total: QUESTS_MAIN.length,
-    main: md ? { idx: q.main, id: md.id, title: md.title, desc: md.desc, talk: md.talk, reward: md.reward, ...goalProgress(save, md.goal, q.mainProg) } : null,
+    t: 'quests', total: STORY.length,
+    main: md ? {
+      idx: q.main, title: md.title, desc: md.desc, reward: md.reward, ch: md.ch, chTitle: CHAPTERS[md.ch - 1],
+      npc: md.npc || null, npcName: md.npc ? CAST[md.npc].name : null, place: md.npc ? NPC_PLACE[md.npc] : null,
+      goal: { type: md.goal.type, obj: md.goal.obj, zone: md.goal.zone }, ...goalProgress(save, md.goal, q.mainProg),
+    } : null,
     daily: Object.entries(q.daily).map(([id, st]) => {
       const d = dailyDef(id);
       return { id, title: d.title, desc: d.desc, reward: d.reward, claimed: st.claimed, ...goalProgress(save, d.goal, st.prog) };
@@ -529,9 +544,12 @@ function questsView(save) {
 function questEvent(p, type, target) {
   const save = p.save, q = questState(save), done = [];
   let changed = false;
-  const md = QUESTS_MAIN[q.main];
-  if (md && md.goal.type === type && md.goal.target === target && q.mainProg < md.goal.n) {
-    q.mainProg++; changed = true; if (q.mainProg === md.goal.n) done.push(md.title);
+  const md = STORY[q.main];
+  const key = md && (md.goal.target ?? md.goal.obj ?? md.goal.zone), need = md && (md.goal.n || 1);
+  let autoDone = false;
+  if (md && md.goal.type === type && key === target && q.mainProg < need) {
+    q.mainProg++; changed = true;
+    if (q.mainProg === need) { if (md.npc) done.push(md.title); else autoDone = true; }
   }
   for (const [id, st] of Object.entries(q.daily)) {
     const d = dailyDef(id);
@@ -540,6 +558,20 @@ function questEvent(p, type, target) {
     }
   }
   if (changed) { markDirty(); send(p.ws, questsView(save)); done.forEach(title => send(p.ws, { t: 'questDone', title })); }
+  if (autoDone) completeMain(p);
+}
+// 이야기 단계 마치기: 대사 → 보상 → 다음 단계
+function completeMain(p) {
+  const save = p.save, q = questState(save), def = STORY[q.main];
+  if (!def) return;
+  if (def.goal.type === 'deliver') for (const [k, n] of Object.entries(def.goal.items)) save.inv[k] -= n;
+  q.main++; q.mainProg = 0;
+  grant(p, def.reward);
+  const next = STORY[q.main];
+  send(p.ws, { t: 'scene', lines: def.end, after: next && next.ch !== def.ch ? `${next.ch}장 「${CHAPTERS[next.ch - 1]}」` : null });
+  send(p.ws, { t: 'claimed', title: def.title, reward: def.reward });
+  markDirty();
+  sync(p);
 }
 function grant(p, reward) {
   const s = p.save;
@@ -583,6 +615,8 @@ wss.on('connection', ws => {
       moveTo(me, 'dorm', { x: s.x + rand(-15, 15), y: s.y + rand(-6, 6) });
       toAll({ t: 'system', text: `${me.profile.name} 님이 들어왔어요.` });
       idleReward(me);
+      const q0 = questState(save);
+      if (q0.main === 0 && !q0.intro) { q0.intro = true; markDirty(); send(ws, { t: 'scene', lines: INTRO, after: `1장 「${CHAPTERS[0]}」` }); }
       return;
     }
     if (!me) return;
@@ -669,12 +703,21 @@ wss.on('connection', ws => {
       markDirty();
       sync(me);
     } else if (m.t === 'claim') {
+      const q = questState(save);
+      if (m.which === 'main') {
+        const def = STORY[q.main];
+        if (!def?.npc) return;
+        const npc = (NPCS[me.map] || []).find(n => n.id === def.npc);
+        if (!npc || dist(me, npc) > NPC_RANGE + 10) { send(ws, { t: 'system', text: `${CAST[def.npc].name}에게 가서 말을 걸어요.` }); return; }
+        const g = goalProgress(save, def.goal, q.mainProg);
+        if (g.cur < g.n) { send(ws, { t: 'system', text: '아직 다 하지 못했어요.' }); return; }
+        completeMain(me);
+        return;
+      }
       const npc = (NPCS[me.map] || []).find(n => n.id === 'prof');
       if (!npc || dist(me, npc) > NPC_RANGE + 10) { send(ws, { t: 'system', text: '엘로딘 교수님 곁에서 보고할 수 있어요.' }); return; }
-      const q = questState(save);
       let def, prog, finish;
-      if (m.which === 'main') { def = QUESTS_MAIN[q.main]; prog = q.mainProg; finish = () => { q.main++; q.mainProg = 0; }; }
-      else { const st = q.daily[String(m.id)]; if (!st || st.claimed) return; def = dailyDef(String(m.id)); prog = st.prog; finish = () => { st.claimed = true; }; }
+      { const st = q.daily[String(m.id)]; if (!st || st.claimed) return; def = dailyDef(String(m.id)); prog = st.prog; finish = () => { st.claimed = true; }; }
       if (!def) return;
       const g = goalProgress(save, def.goal, prog);
       if (g.cur < g.n) { send(ws, { t: 'system', text: '아직 과제를 다 하지 못했어요.' }); return; }
@@ -703,6 +746,12 @@ wss.on('connection', ws => {
     } else if (m.t === 'attack') {
       if (me.auto) return;
       attack(me, world[me.map]?.monsters[m.id | 0], now);
+    } else if (m.t === 'inspect') {
+      const o = (MAPS[me.map]?.qobjs || []).find(x => x.id === String(m.id));
+      if (!o || Math.hypot(me.x - o.x, me.y - o.y) > 44) return;
+      const def = STORY[questState(save).main];
+      if (def?.goal.type !== 'inspect' || def.goal.obj !== o.id) { send(ws, { t: 'system', text: `${o.name}. 지금은 아무 일도 일어나지 않아요.` }); return; }
+      questEvent(me, 'inspect', o.id);
     } else if (m.t === 'cast') {
       if (me.auto) return;
       cast(me, String(m.id), m.target, now);
@@ -751,8 +800,17 @@ wss.on('connection', ws => {
 
 // ── 월드 틱 (10Hz) ──
 const DT = 0.1;
+let reachAt = 0;
 setInterval(() => {
   const now = Date.now();
+  if (now - reachAt > 500) {
+    reachAt = now;
+    for (const p of players.values()) {
+      const def = STORY[p.save.quests?.main ?? -1];
+      if (def?.goal.type !== 'reach' || !MAPS[p.map]?.zones) continue;
+      if (zoneAt(MAPS[p.map], p.x, p.y)?.id === def.goal.zone) questEvent(p, 'reach', def.goal.zone);
+    }
+  }
   for (const p of players.values()) {
     if (p.auto) autoStep(p, now);
     // 마나 회복, 수리 드론
@@ -829,11 +887,11 @@ setInterval(() => {
       if (tgt && tgt.map === mapId) {
         const d = dist(mon, tgt);
         if (d > 120) mon.target = null;
-        else if (d > 10) { mon.vx = (tgt.x - mon.x) / d * def.speed * 1.4 * slow; mon.vy = (tgt.y - mon.y) / d * def.speed * 1.4 * slow; }
+        else if (d > (def.reach || 10)) { mon.vx = (tgt.x - mon.x) / d * def.speed * 1.4 * slow; mon.vy = (tgt.y - mon.y) / d * def.speed * 1.4 * slow; }
         else {
           mon.vx = mon.vy = 0;
           if (now >= mon.nextHit) {
-            mon.nextHit = now + 1100;
+            mon.nextHit = now + (def.hitCd || 1100);
             const dmg = hurtPlayer(tgt, monDmg(def, mon.lv), now);
             toMap(mapId, { t: 'fx', kind: 'hurt', id: tgt.id, dmg });
             if (tgt.hp <= 0) {

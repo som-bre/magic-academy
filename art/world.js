@@ -346,7 +346,19 @@ export function buildForest() {
   mons('slime', 4, Z.pond, 1);
   mons('slime', 5, Z.river, 2); mons('shroom', 3, Z.river, 1);
   mons('shroom', 7, Z.mush, 2); mons('slime', 3, Z.mush, 3);
-  mons('shroom', 8, Z.crystal, 3);
+  mons('shroom', 6, Z.crystal, 3);
+  mons('shade', 4, Z.river, 2); mons('shade', 5, Z.crystal, 4); mons('shade', 2, Z.mush, 3);
+  // 보스: 지역 가운데 좁은 곳에서만 움직인다
+  const lair = (z, dx, dy, r) => ({ x1: (z.cx + dx - r) * T, x2: (z.cx + dx + r) * T, y1: (z.cy + dy - r * 0.6) * T, y2: (z.cy + dy + r * 0.6) * T });
+  m.monsters.push({ kind: 'shroomKing', zone: lair(Z.mush, 4, 1, 4), lv: 5 });
+  m.monsters.push({ kind: 'guardian', zone: lair(Z.startree, 0, 1, 4), lv: 8 });
+  // 이야기에 나오는 조사 지점
+  m.qobjs = [
+    { id: 'shard', name: '반짝이는 빛', x: 55 * T, y: 12 * T },
+    { id: 'tablet', name: '별지기의 비석', x: 19 * T, y: 11 * T },
+    { id: 'gate', name: '룬 문', x: 17 * T, y: 43.5 * T },
+  ];
+  m.qobjs.forEach(o => P.mark(o.x - 16, o.y - 20, 32, 24, 6));
   for (let i = 0; i < 50; i++) {
     const k = ['rock', 'stump', 'log', 'bush', 'bush'][Math.floor(r() * 5)];
     P.put(k, 4 * T + r() * 88 * T, 4 * T + r() * 64 * T, { ok: [G.GRASS, G.DARK, G.ROCKY, G.FLOWERS] });
@@ -358,7 +370,7 @@ export function buildForest() {
   scatter(m, P, r, ['tree', 'tree', 'pine', 'bush'], [G.GRASS], 0, 0, g.tw * T, g.th * T, 48, 0.42);
   scatter(m, P, r, ['pine'], [G.ROCKY], 0, 0, g.tw * T, g.th * T, 56, 0.25);
 
-  m.zones = FOREST_ZONES.map(z => ({ name: z.name, lv: z.lv, x: z.cx * T, y: z.cy * T, rx: z.rx * T, ry: z.ry * T }));
+  m.zones = FOREST_ZONES.map(z => ({ id: z.id, name: z.name, lv: z.lv, x: z.cx * T, y: z.cy * T, rx: z.rx * T, ry: z.ry * T }));
   m.spawn = { x: 48 * T, y: 5 * T };
   m.exits = [{ x: 48 * T - 26, y: 0, w: 52, h: 10, to: 'campus', arrive: { x: 42 * T, y: 61 * T }, label: '▲ 학원 마당', edge: 'top' }];
   return finish(m);
