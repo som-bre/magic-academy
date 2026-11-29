@@ -15,7 +15,7 @@ import {
 } from './art/maps.js';
 import { zoneAt } from './art/world.js';
 import { openStore } from './store.js';
-import { STORY, CHAPTERS, INTRO, CAST, NPC_PLACE } from './art/story.js';
+import { STORY, CHAPTERS, INTRO, CAST, NPC_PLACE, CLUE_TEXT, STORY_VERSION, filterLines, choiceIds } from './art/story.js';
 import { STYLE, SKILLS, SPECS, SPEC_LEVEL, elemMult, rankMult, canLearn, skillPoints, spentPoints, RESET_COST } from './art/skills.js';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
@@ -142,6 +142,7 @@ function monGold(def, lv) { return [Math.round(def.gold[0] * (1 + 0.3 * (lv - 1)
 function spawnMonster(mapId, m) {
   const def = MONSTERS[m.kind];
   return Object.assign(m, randomSpot(mapId, m.zone), {
+    phasesDone: null, hitters: null, poison: null, slowUntil: 0, stunUntil: 0,
     hp: monHp(def, m.lv), maxHp: monHp(def, m.lv), alive: true, respawnAt: 0, target: null,
     vx: 0, vy: 0, nextThink: Date.now() + rand(500, 2000), nextHit: 0, moving: false,
   });
@@ -236,6 +237,38 @@ function give(p, drops) {
 }
 // ═════════ 전투 ═════════
 const monstersNear = (mapId, x, y, r) => (world[mapId]?.monsters || []).filter(m => m.alive && Math.hypot(m.x - x, m.y - y) <= r);
+// 이야기 중에만 잠깐 나오는 몬스터 (다시 생기지 않는다)
+function spawnTemp(mapId, kind, lv, x, y, targetId) {
+  const w = world[mapId], def = MONSTERS[kind];
+  let mon = w.monsters.find(m => m.temp && !m.alive);
+  if (!mon) { mon = { id: w.monsters.length, temp: true }; w.monsters.push(mon); }
+  for (let i = 0; i < 12 && blockedOn(mapId, x, y, 8); i++) { x += rand(-20, 20); y += rand(-14, 14); }
+  Object.assign(mon, {
+    kind, lv, x, y, zone: { x1: x - 140, x2: x + 140, y1: y - 100, y2: y + 100 }, hp: monHp(def, lv), maxHp: monHp(def, lv),
+    alive: true, respawnAt: Infinity, target: targetId, vx: 0, vy: 0, nextThink: Date.now() + 800, nextHit: Date.now() + 900, moving: false,
+    poison: null, slowUntil: 0, stunUntil: 0, hitters: null, phasesDone: null,
+  });
+  toMap(mapId, { t: 'spawn', monster: { id: mon.id, kind, lv, x: mon.x, y: mon.y, hp: mon.hp, maxHp: mon.maxHp, alive: true } });
+  return mon;
+}
+function vanish(mapId, mon) { if (!mon.alive) return; mon.alive = false; mon.respawnAt = Infinity; toMap(mapId, { t: 'kill', id: mon.id, by: null }); }
+// 보스가 일정 체력 아래로 떨어지면 말을 하고 부하를 부르거나, 선택에 따라 도움을 받는다
+function bossPhases(p, mon, now) {
+  const def = MONSTERS[mon.kind];
+  if (!def.phases || !mon.alive) return;
+  mon.phasesDone ||= new Set();
+  def.phases.forEach((ph, i) => {
+    if (mon.phasesDone.has(i) || mon.hp / mon.maxHp > ph.at) return;
+    mon.phasesDone.add(i);
+    if (ph.flag) {
+      const fighters = [...(mon.hitters || [])].map(id => players.get(id)).filter(o => o && o.map === p.map);
+      if (!fighters.some(o => o.save.quests?.flags?.[ph.flag] === ph.val)) return;
+    }
+    toMap(p.map, { t: 'bossSay', id: mon.id, who: ph.who || null, text: ph.say });
+    if (ph.stun) { mon.stunUntil = now + ph.stun; mon.vx = mon.vy = 0; }
+    if (ph.summon) { const [kind, n, lv] = ph.summon; for (let k = 0; k < n; k++) { const a = rand(0, Math.PI * 2); spawnTemp(p.map, kind, lv, mon.x + Math.cos(a) * 40, mon.y + Math.sin(a) * 26, p.id); } }
+  });
+}
 function hitMonster(p, mon, base, element, now, opt = {}) {
   if (!mon?.alive) return;
   const def = MONSTERS[mon.kind];
@@ -250,11 +283,11 @@ function hitMonster(p, mon, base, element, now, opt = {}) {
   if (opt.stun) mon.stunUntil = now + opt.stun;
   if (opt.poison) mon.poison = { until: now + opt.poison, dps: opt.poisonDps, owner: p.id, next: now + 500 };
   toMap(p.map, { t: 'hit', id: mon.id, dmg, el: element || null, weak, resist, dot: !!opt.dot });
-  if (mon.hp <= 0) killMonster(p, mon, now);
+  if (mon.hp <= 0) killMonster(p, mon, now); else bossPhases(p, mon, now);
 }
 function killMonster(me, mon, now) {
   const def = MONSTERS[mon.kind];
-  mon.alive = false; mon.hp = 0; mon.respawnAt = now + def.respawn * 1000; mon.target = null; mon.poison = null;
+  mon.alive = false; mon.hp = 0; mon.respawnAt = mon.temp ? Infinity : now + def.respawn * 1000; mon.target = null; mon.poison = null;
   toMap(me.map, { t: 'kill', id: mon.id, by: me.id });
   // 보스는 같이 싸운 학생 모두가 보상과 과제 진행을 받는다
   const who = def.boss ? [...(mon.hitters || [])].map(id => players.get(id)).filter(o => o && o.map === me.map) : [me];
@@ -480,6 +513,43 @@ function autoSkill(p, mon, now) {
   return pick ? cast(p, pick, mon.id, now) : false;
 }
 
+// ── 이야기: 동료 지키기 (그 자리 근처에서 정해진 시간 버티기) ──
+function defendStep(p, now) {
+  const q = p.save.quests, def = q && STORY[q.main], g = def?.goal;
+  const active = g?.type === 'defend' && p.map === 'forest' && q.mainProg < 1;
+  const D = p.defend;
+  const stop = (state, text) => {
+    for (const mon of D.mons) vanish(p.map === D.map ? p.map : D.map, mon);
+    p.defend = null;
+    send(p.ws, { t: 'defend', state });
+    if (text) send(p.ws, { t: 'system', text });
+  };
+  if (!active) { if (D) stop('fail', '세라 곁을 떠났어요. 반딧불 강가로 돌아가서 다시 지켜 주세요.'); return; }
+  const d = Math.hypot(p.x - g.at.x, p.y - g.at.y);
+  if (!D) {
+    if (d < 70) {
+      p.defend = { map: p.map, until: now + g.secs * 1000, next: now + 1200, mons: [] };
+      send(p.ws, { t: 'defend', state: 'start', secs: g.secs });
+      toMap(p.map, { t: 'npcSay', npc: 'sera_river', text: '왔구나! 도깨비불이 몰려와. 조금만 버텨 줘!' });
+    }
+    return;
+  }
+  if (d > 170) { stop('fail', '세라와 너무 멀어졌어요. 다시 세라 곁으로 가 주세요.'); return; }
+  if (now >= D.until) {
+    stop('done');
+    toMap(p.map, { t: 'npcSay', npc: 'sera_river', text: '끝났어… 살았다…' });
+    questEvent(p, 'defend', g.id);
+    return;
+  }
+  if (now >= D.next) {
+    D.next = now + 9000;
+    const n = D.mons.filter(m => m.alive).length < 4 ? 3 : 1;
+    for (let k = 0; k < n; k++) { const a = rand(0, Math.PI * 2); D.mons.push(spawnTemp(p.map, g.kind, g.lv, g.at.x + Math.cos(a) * 90, g.at.y + Math.sin(a) * 60, p.id)); }
+    if (D.mons.length > 3) toMap(p.map, { t: 'npcSay', npc: 'sera_river', text: ['또 온다!', '왼쪽! 아니 오른쪽!', '거의 다 됐어!'][Math.floor(rand(0, 3))] });
+    D.mons = D.mons.filter(m => m.alive || m.respawnAt !== Infinity);
+  }
+}
+
 // ── 방치 보상: 자동 사냥을 켠 채 나가면, 돌아왔을 때 그동안 잡은 만큼 받는다 ──
 const IDLE_MAX_MIN = 8 * 60, IDLE_KILLS_PER_MIN = 0.5;
 function idleReward(p) {
@@ -522,6 +592,8 @@ const dailyDef = id => QUESTS_DAILY.find(x => x.id === id);
 function questState(save) {
   save.quests ??= { main: 0, mainProg: 0, day: '', daily: {} };
   const q = save.quests, d = today();
+  if (q.ver !== STORY_VERSION) { q.ver = STORY_VERSION; q.main = 0; q.mainProg = 0; q.flags = {}; q.found = []; q.seq = []; q.intro = false; markDirty(); }
+  q.flags ||= {}; q.found ||= []; q.seq ||= [];
   if (q.day !== d) {
     // 하루에 3개: 학생마다, 날마다 다르게 고른다
     const pool = QUESTS_DAILY.map(x => x.id), picked = [];
@@ -544,7 +616,9 @@ function goalProgress(save, goal, prog) {
   }
   if (goal.type === 'room') return { cur: Math.min(goal.n, save.room.items.length), n: goal.n };
   if (goal.type === 'talk') return { cur: 1, n: 1 };
-  if (goal.type === 'reach' || goal.type === 'inspect') return { cur: Math.min(1, prog), n: 1 };
+  if (goal.type === 'reach' || goal.type === 'inspect' || goal.type === 'defend') return { cur: Math.min(1, prog), n: 1 };
+  if (goal.type === 'clues') return { cur: save.quests.found.length, n: goal.objs.length };
+  if (goal.type === 'puzzle') return { cur: save.quests.seq.length, n: goal.order.length };
   return { cur: Math.min(goal.n, prog), n: goal.n };
 }
 function questsView(save) {
@@ -554,7 +628,8 @@ function questsView(save) {
     main: md ? {
       idx: q.main, title: md.title, desc: md.desc, reward: md.reward, ch: md.ch, chTitle: CHAPTERS[md.ch - 1],
       npc: md.npc || null, npcName: md.npc ? CAST[md.npc].name : null, place: md.npc ? NPC_PLACE[md.npc] : null,
-      goal: { type: md.goal.type, obj: md.goal.obj, zone: md.goal.zone }, ...goalProgress(save, md.goal, q.mainProg),
+      goal: { type: md.goal.type, obj: md.goal.obj, zone: md.goal.zone, objs: md.goal.objs || md.goal.order, at: md.goal.at, secs: md.goal.secs },
+      with: md.with || [], barks: md.barks || {}, found: q.found, seq: q.seq, ...goalProgress(save, md.goal, q.mainProg),
     } : null,
     daily: Object.entries(q.daily).map(([id, st]) => {
       const d = dailyDef(id);
@@ -566,7 +641,7 @@ function questEvent(p, type, target) {
   const save = p.save, q = questState(save), done = [];
   let changed = false;
   const md = STORY[q.main];
-  const key = md && (md.goal.target ?? md.goal.obj ?? md.goal.zone), need = md && (md.goal.n || 1);
+  const key = md && (md.goal.target ?? md.goal.obj ?? md.goal.zone ?? md.goal.id), need = md && (md.goal.n || 1);
   let autoDone = false;
   if (md && md.goal.type === type && key === target && q.mainProg < need) {
     q.mainProg++; changed = true;
@@ -581,15 +656,21 @@ function questEvent(p, type, target) {
   if (changed) { markDirty(); send(p.ws, questsView(save)); done.forEach(title => send(p.ws, { t: 'questDone', title })); }
   if (autoDone) completeMain(p);
 }
+// 대사 보내기: 지금까지 고른 선택에 맞게 거르고, 이번에 나올 선택지를 기억해 둔다
+function sendScene(p, lines, after = null) {
+  const q = questState(p.save), out = filterLines(lines, q.flags);
+  p.choices = new Map(out.filter(l => l[0] === 'choice').map(l => [l[1].id, l[1].options.length]));
+  send(p.ws, { t: 'scene', lines: out, after });
+}
 // 이야기 단계 마치기: 대사 → 보상 → 다음 단계
 function completeMain(p) {
   const save = p.save, q = questState(save), def = STORY[q.main];
   if (!def) return;
   if (def.goal.type === 'deliver') for (const [k, n] of Object.entries(def.goal.items)) save.inv[k] -= n;
-  q.main++; q.mainProg = 0;
+  q.main++; q.mainProg = 0; q.found = []; q.seq = [];
   grant(p, def.reward);
   const next = STORY[q.main];
-  send(p.ws, { t: 'scene', lines: def.end, after: next && next.ch !== def.ch ? `${next.ch}장 「${CHAPTERS[next.ch - 1]}」` : null });
+  sendScene(p, def.end, next && next.ch !== def.ch ? `${next.ch}장 「${CHAPTERS[next.ch - 1]}」` : null);
   send(p.ws, { t: 'claimed', title: def.title, reward: def.reward });
   markDirty();
   sync(p);
@@ -708,7 +789,7 @@ wss.on('connection', (ws, req) => {
       toAll({ t: 'system', text: `${me.profile.name} 님이 들어왔어요.` });
       idleReward(me);
       const q0 = questState(save);
-      if (q0.main === 0 && !q0.intro) { q0.intro = true; markDirty(); send(ws, { t: 'scene', lines: INTRO, after: `1장 「${CHAPTERS[0]}」` }); }
+      if (q0.main === 0 && !q0.intro) { q0.intro = true; markDirty(); sendScene(me, INTRO, `1장 「${CHAPTERS[0]}」`); }
       return;
     }
     if (!me) return;
@@ -838,12 +919,37 @@ wss.on('connection', (ws, req) => {
     } else if (m.t === 'attack') {
       if (me.auto) return;
       attack(me, world[me.map]?.monsters[m.id | 0], now);
+    } else if (m.t === 'choose') {
+      const id = String(m.id), pick = m.pick | 0, n = me.choices?.get(id);
+      if (n == null || pick < 0 || pick >= n) return;
+      me.choices.delete(id);
+      questState(save).flags[id] = pick; markDirty();
     } else if (m.t === 'inspect') {
       const o = (MAPS[me.map]?.qobjs || []).find(x => x.id === String(m.id));
       if (!o || Math.hypot(me.x - o.x, me.y - o.y) > 44) return;
-      const def = STORY[questState(save).main];
-      if (def?.goal.type !== 'inspect' || def.goal.obj !== o.id) { send(ws, { t: 'system', text: `${o.name}. 지금은 아무 일도 일어나지 않아요.` }); return; }
-      questEvent(me, 'inspect', o.id);
+      const q = questState(save), def = STORY[q.main], g = def?.goal;
+      if (g?.type === 'inspect' && g.obj === o.id) { questEvent(me, 'inspect', o.id); return; }
+      if (g?.type === 'clues' && g.objs.includes(o.id)) {
+        if (q.found.includes(o.id)) return;
+        q.found.push(o.id); markDirty();
+        send(ws, questsView(save));
+        if (q.found.length === g.objs.length) completeMain(me); else sendScene(me, CLUE_TEXT[o.id] || []);
+        return;
+      }
+      if (g?.type === 'puzzle' && g.order.includes(o.id)) {
+        if (q.seq.includes(o.id)) return;
+        if (g.order[q.seq.length] === o.id) {
+          q.seq.push(o.id); markDirty();
+          send(ws, questsView(save));
+          if (q.seq.length === g.order.length) completeMain(me); else send(ws, { t: 'system', text: `${o.name}이 빛나기 시작했다. (${q.seq.length}/${g.order.length})` });
+        } else {
+          q.seq = []; markDirty();
+          send(ws, questsView(save));
+          send(ws, { t: 'system', text: `${o.name}에 손을 대자 모든 돌의 빛이 꺼졌다. 순서가 틀린 것 같다.` });
+        }
+        return;
+      }
+      send(ws, { t: 'system', text: `${o.name}. 지금은 아무 일도 일어나지 않아요.` });
     } else if (m.t === 'cast') {
       if (me.auto) return;
       cast(me, String(m.id), m.target, now);
@@ -903,6 +1009,7 @@ setInterval(() => {
       if (zoneAt(MAPS[p.map], p.x, p.y)?.id === def.goal.zone) questEvent(p, 'reach', def.goal.zone);
     }
   }
+  for (const p of players.values()) defendStep(p, now);
   for (const p of players.values()) {
     if (p.auto) autoStep(p, now);
     // 마나 회복, 수리 드론

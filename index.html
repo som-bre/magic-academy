@@ -149,6 +149,10 @@
   .scene { position:absolute; left:8px; right:8px; bottom:8px; min-height:118px; display:flex; gap:10px; background:rgba(20,16,36,0.94); border:3px solid #d9b25a; box-shadow:4px 4px 0 #0b0f1c; z-index:5; padding:8px 12px 8px 8px; cursor:pointer; }
   .sc-pic { width:104px; height:104px; flex:none; background:#2a2440; border:2px solid #6a5a8a; display:flex; align-items:center; justify-content:center; overflow:hidden; font-size:52px; color:#ffe27a; }
   .sc-pic canvas { width:111px; height:111px; image-rendering:pixelated; margin-top:18px; }
+  .sc-choices { display:flex; flex-direction:column; gap:6px; margin-top:8px; }
+  .sc-choices button { text-align:left; font:inherit; font-size:14px; padding:7px 10px; background:#2a2450; color:#ffe8a0; border:2px solid #d9b25a; cursor:pointer; }
+  .sc-choices button:hover { background:#3d3570; }
+  .sc-pic.glow { background:radial-gradient(#fff6c8, #6a5a8a); }
   .sc-pic.shadow canvas { filter:brightness(.45) saturate(.4) sepia(.3) hue-rotate(220deg); }
   .sc-body { flex:1; position:relative; color:#f4ecdc; }
   .sc-body b { color:#ffd25a; font-size:15px; }
@@ -278,7 +282,7 @@
     </div>
     <div class="scene hidden" id="scene">
       <div class="sc-pic" id="sc-pic"></div>
-      <div class="sc-body"><b id="sc-name"></b><p id="sc-text"></p><span class="sc-next">▼ 클릭 · Space</span></div>
+      <div class="sc-body" id="sc-body"><b id="sc-name"></b><p id="sc-text"></p><span class="sc-next">▼ 클릭 · Space</span></div>
     </div>
     <div class="chapter hidden" id="chapter"></div>
     <div class="bag hidden" id="bag">

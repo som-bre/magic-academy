@@ -9,8 +9,8 @@ import { OBJ, zoneAt } from './art/world.js';
 import { renderGround, objSprite, objKey, TILE_COLOR } from './art/worldart.js';
 import { ELEMENTS, BEATS, STYLE, SKILLS, SPECS, SPEC_LEVEL, SKILL_MAX, skillsOf, canLearn, RESET_COST } from './art/skills.js';
 import { Pix } from './art/engine.js';
-import { CAST, IDLE_TALK } from './art/story.js';
-import { shade, shroomKing, guardian, QOBJ_SPRITES } from './art/bestiary.js';
+import { CAST, IDLE_TALK, STORY } from './art/story.js';
+import { shade, shroomKing, guardian, QOBJ_SPRITES, starStone } from './art/bestiary.js';
 const { icon, slime, shroomling } = F;
 
 const S = 3;                        // 화면 배율
@@ -109,7 +109,7 @@ function renderSelect() {
     const pic = student(c.profile).canvas(3);
     const nm = document.createElement('b'); nm.textContent = c.profile.name;
     const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = DEPT[c.profile.dept].name; badge.style.background = DEPT[c.profile.dept].color;
-    const info = document.createElement('small'); info.textContent = `Lv ${c.level} · ${c.gold} G · 이야기 ${Math.min(c.ch + 1, 22)}/22`;
+    const info = document.createElement('small'); info.textContent = `Lv ${c.level} · ${c.gold} G · 이야기 ${Math.min(c.ch + 1, STORY.length)}/${STORY.length}`;
     const cb = document.createElement('div'); cb.className = 'cb';
     const go = document.createElement('button'); go.textContent = '플레이 ▶'; go.onclick = () => play(c.rid);
     const ed = document.createElement('button'); ed.className = 'sub'; ed.textContent = '외모 바꾸기';
@@ -203,6 +203,20 @@ const NODE_IMG = Object.fromEntries(Object.entries(NODE_SPRITES).map(([k, f]) =>
 const NODE_CANVAS = Object.fromEntries(Object.entries(NODE_IMG).map(([k, v]) => [k, { on: v.on.canvas(S), off: v.off.canvas(S), w: v.on.w, h: v.on.h }]));
 const MON_SPR = { slime: slime(), shroom: shroomling(), shade: shade(), shroomKing: shroomKing(), guardian: guardian() };
 const QOBJ_IMG = Object.fromEntries(Object.entries(QOBJ_SPRITES).map(([k, f]) => { const p = f(); return [k, { img: p.canvas(S), w: p.w, h: p.h }]; }));
+const STONE_IMG = {};
+const stoneImg = (el, lit) => { const k = el + lit; if (!STONE_IMG[k]) { const p = starStone(el, lit); STONE_IMG[k] = { img: p.canvas(S), w: p.w, h: p.h }; } return STONE_IMG[k]; };
+const qobjImg = o => (o.id.startsWith('stone_') ? stoneImg(o.el, !!quests?.main?.seq?.includes(o.id)) : QOBJ_IMG[o.id]);
+// 지금 이야기 단계에서 조사할 수 있는 지점
+const goalObjs = () => { const g = quests?.main?.goal; return !g ? [] : g.type === 'inspect' ? [g.obj] : (g.type === 'clues' || g.type === 'puzzle') ? g.objs : []; };
+const qobjDone = id => !!(quests?.main?.found?.includes(id) || quests?.main?.seq?.includes(id));
+const qobjActive = o => goalObjs().includes(o.id) && !qobjDone(o.id);
+const qobjVisible = o => o.always || goalObjs().includes(o.id);
+// 따라다니는 동료, 말풍선
+const followers = new Map();
+const npcBubble = new Map();
+let defendUntil = 0;
+const NPC_IMG_CACHE = new Map();
+const castImg = who => { if (!NPC_IMG_CACHE.has(who)) NPC_IMG_CACHE.set(who, student(CAST[who].look).canvas(S)); return NPC_IMG_CACHE.get(who); };
 const MON_CANVAS = Object.fromEntries(Object.entries(MON_SPR).map(([k, p]) => [k, { img: p.canvas(S), w: p.w, h: p.h }]));
 
 // ── 가구 그림 ──
@@ -214,7 +228,7 @@ const FURN_MAKE = {
   banner: dept => F.banner(DEPT[dept].color, DEPT[dept].emblem),
 };
 const NPC_IMG = new Map(Object.values(NPCS).flat().map(n => [n.id, student(n.look).canvas(S)]));
-const npcsHere = () => NPCS[mapId] || [];
+const npcsHere = () => (NPCS[mapId] || []).filter(n => !n.step || (quests?.main?.goal?.type === n.step));
 const furnCache = new Map();
 function furn(kind, dept = 'magic') {
   const key = kind === 'banner' ? `${kind}:${dept}` : kind;
@@ -347,8 +361,10 @@ function openNpc(n) {
   if (n.id === 'shop') { openShop(); return; }
   if (mainReadyFor(n.id)) { sendMsg({ t: 'claim', which: 'main' }); return; }
   if (n.id === 'prof') { openQuest(); return; }
-  const lines = IDLE_TALK[n.id] || ['…'];
-  playScene([[n.id, lines[Math.floor(Math.random() * lines.length)]]]);
+  const base = n.id.split('_')[0];
+  if (n.id === 'sera_river') { playScene([['sera', defendUntil > performance.now() ? '조금만 더! 버텨 줘!' : '도깨비불이 몰려와… 내 곁에 있어 줘!']]); return; }
+  const lines = IDLE_TALK[base] || ['…'];
+  playScene([[base, lines[Math.floor(Math.random() * lines.length)]]]);
 }
 function openShop() { $('shop').classList.remove('hidden'); renderShop(); }
 function closeShop() { $('shop').classList.add('hidden'); }
@@ -581,6 +597,17 @@ function connect() {
         break;
       case 'idle': showIdle(m); break;
       case 'scene': playScene(m.lines, m.after); break;
+      case 'npcSay': npcBubble.set(m.npc, { text: m.text, until: now + 3200 }); logLine([{ text: `${CAST[m.npc.split('_')[0]]?.name || ''}: ${m.text}` }], 'sys'); break;
+      case 'bossSay': {
+        const who = m.who ? CAST[m.who]?.name : MONSTERS[monsters.get(m.id)?.kind]?.name;
+        npcBubble.set('mon:' + m.id, { text: m.who ? `${who}: ${m.text}` : m.text, until: now + 4000 });
+        logLine([{ text: `${who || ''}: ${m.text}` }], 'loot');
+        break;
+      }
+      case 'defend':
+        if (m.state === 'start') defendUntil = now + m.secs * 1000;
+        else { defendUntil = 0; if (m.state === 'done') float(me()?.x || 0, (me()?.y || 0) - 46, '지켜 냈다!', '#7dff8a', 1800); }
+        break;
       case 'quests': quests = m; renderTracker(); renderQuest(); break;
       case 'questDone': { const mm = me(); if (mm) float(mm.x, mm.y - 42, '과제 완료!', '#ffd25a', 1800); logLine([{ text: `📜 「${m.title}」 완료! ${quests?.main?.npcName ? quests.main.npcName + '에게 말을 걸어요.' : '엘로딘 교수님께 보고하세요.'}` }], 'loot'); break; }
       case 'claimed': { const mm = me(); if (mm) float(mm.x, mm.y - 42, '보상 획득!', '#ffd25a', 1600); logLine([{ text: `📜 「${m.title}」 보고 완료 · ${rewardText(m.reward)}` }], 'loot'); break; }
@@ -701,9 +728,10 @@ function nextLine() {
     if (sceneAfter) { showChapter(sceneAfter); sceneAfter = null; }
     return;
   }
+  if (line[0] === 'choice') { showChoice(line[1]); return; }
   const [who, text] = line, c = who === 'me' ? { name: profile.name } : CAST[who] || { name: who };
   $('scene').classList.remove('hidden');
-  const pic = $('sc-pic'); pic.replaceChildren(); pic.className = 'sc-pic' + (c.shadow ? ' shadow' : '');
+  const pic = $('sc-pic'); pic.replaceChildren(); pic.className = 'sc-pic' + (c.shadow ? ' shadow' : '') + (c.glow ? ' glow' : '');
   const img = portrait(who);
   if (img) pic.append(img.cloneNode ? (() => { const cv = document.createElement('canvas'); cv.width = img.width; cv.height = img.height; cv.getContext('2d').drawImage(img, 0, 0); return cv; })() : img);
   else pic.textContent = c.icon || '';
@@ -714,6 +742,29 @@ function nextLine() {
   let i = 0;
   sceneTyping = setInterval(() => { i += 2; txt.textContent = text.slice(0, i); if (i >= text.length) { clearInterval(sceneTyping); sceneTyping = null; } }, 30);
 }
+let choosing = false;
+function showChoice(ch) {
+  choosing = true;
+  if (sceneTyping) { clearInterval(sceneTyping); sceneTyping = null; }
+  const pic = $('sc-pic'); pic.replaceChildren(portrait('me')); pic.className = 'sc-pic'; pic.style.display = '';
+  $('sc-name').textContent = profile.name;
+  $('sc-text').className = 'narr'; $('sc-text').textContent = '어떻게 할까?';
+  const box = document.createElement('div'); box.id = 'sc-choices'; box.className = 'sc-choices';
+  const pick = i => {
+    if (!choosing) return;
+    choosing = false; box.remove();
+    sendMsg({ t: 'choose', id: ch.id, pick: i });
+    sceneQ.unshift(['me', ch.options[i].text.replace(/^"|"$/g, '')], ...ch.options[i].reply.map(l => [...l]));
+    nextLine();
+  };
+  ch.options.forEach((o, i) => {
+    const b = document.createElement('button'); b.textContent = `${i + 1}. ${o.text}`;
+    b.onclick = ev => { ev.stopPropagation(); pick(i); };
+    box.append(b);
+  });
+  showChoice.pick = pick;
+  $('sc-body').append(box);
+}
 function showChapter(title) {
   const el = $('chapter'); el.replaceChildren();
   const sm = document.createElement('small'); sm.textContent = '본 이야기'; el.append(sm, title);
@@ -721,16 +772,17 @@ function showChapter(title) {
   logLine([{ text: `📖 ${title}` }], 'loot');
   setTimeout(() => el.classList.add('hidden'), 2600);
 }
-$('scene').addEventListener('click', nextLine);
+$('scene').addEventListener('click', () => { if (!choosing) nextLine(); });
 const sceneOpen = () => !$('scene').classList.contains('hidden');
 const nearQobj = () => {
-  const m = me(), g = quests?.main?.goal;
-  if (!m || !MAPS[mapId]?.qobjs || g?.type !== 'inspect') return null;
-  return MAPS[mapId].qobjs.find(o => o.id === g.obj && Math.hypot(m.x - o.x, m.y - o.y) <= 36) || null;
+  const m = me();
+  if (!m || !MAPS[mapId]?.qobjs) return null;
+  return MAPS[mapId].qobjs.filter(o => qobjActive(o) && Math.hypot(m.x - o.x, m.y - o.y) <= 40).sort((a, b) => Math.hypot(m.x - a.x, m.y - a.y) - Math.hypot(m.x - b.x, m.y - b.y))[0] || null;
 };
 
 window.addEventListener('keydown', e => {
   if (sceneOpen() && !$('game').classList.contains('hidden')) {
+    if (choosing) { if (/^[1-9]$/.test(e.key)) { e.preventDefault(); showChoice.pick(+e.key - 1); } return; }
     if ([' ', 'Enter', 'e', 'E', 'Escape'].includes(e.key)) { e.preventDefault(); nextLine(); }
     return;
   }
@@ -802,8 +854,8 @@ cv.addEventListener('pointerdown', e => {
   const npc = npcsHere().find(n => Math.abs(x - n.x) < 12 && y > n.y - 32 && y < n.y + 3);
   if (npc) { if (nearNpc(npc.id)) openNpc(npc); else { pendingNpc = npc.id; target = { x: npc.x, y: npc.y + 10 }; } return; }
   pendingNpc = null;
-  const qo = (MAPS[mapId]?.qobjs || []).find(o => Math.abs(x - o.x) < 14 && y > o.y - 30 && y < o.y + 4);
-  if (qo && quests?.main?.goal?.obj === qo.id) { const mm = me(); if (mm && Math.hypot(mm.x - qo.x, mm.y - qo.y) <= 36) { sendMsg({ t: 'inspect', id: qo.id }); return; } target = { x: qo.x, y: qo.y + 10 }; return; }
+  const qo = (MAPS[mapId]?.qobjs || []).filter(qobjVisible).find(o => Math.abs(x - o.x) < 14 && y > o.y - 30 && y < o.y + 4);
+  if (qo && qobjActive(qo)) { const mm = me(); if (mm && Math.hypot(mm.x - qo.x, mm.y - qo.y) <= 36) { sendMsg({ t: 'inspect', id: qo.id }); return; } target = { x: qo.x, y: qo.y + 10 }; return; }
   const mo = [...monsters.values()].find(m => m.alive && Math.abs(x - m.x) < (MONSTERS[m.kind]?.boss ? 22 : 13) && y > m.y - (MONSTERS[m.kind]?.boss ? 44 : 22) && y < m.y + 4);
   if (mo) { tryAttack(mo); return; }
   const n = nodes.find(n => n.alive && Math.abs(x - n.x) < 12 && y > n.y - 20 && y < n.y + 4);
@@ -1126,6 +1178,37 @@ function drawTag(p, now) {
     lines.forEach((l, i) => ctx.fillText(l, cx - bw / 2 + 10, by + 15 + i * 18));
   }
 }
+function speech(x, top, text) {
+  ctx.font = '13px Galmuri11, monospace'; ctx.textBaseline = 'middle';
+  const lines = wrap(text, 190), bw = Math.max(...lines.map(l => ctx.measureText(l).width)) + 18, bh = lines.length * 17 + 10;
+  const cx = x * S, by = top * S - bh;
+  ctx.fillStyle = '#fff6e0'; roundRect(cx - bw / 2, by, bw, bh, 8); ctx.fill();
+  ctx.strokeStyle = '#3a2418'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = '#2a1a14'; lines.forEach((l, i) => ctx.fillText(l, cx - bw / 2 + 9, by + 14 + i * 17));
+}
+// 동료는 내 발자취를 조금 늦게 따라온다
+const trail = [];
+function stepFollowers(now) {
+  const m = me(), want = MAPS[mapId]?.zones ? (quests?.main?.with || []) : [];
+  for (const id of [...followers.keys()]) if (!want.includes(id)) followers.delete(id);
+  if (!m || !want.length) { trail.length = 0; return; }
+  const lastT = trail[trail.length - 1];
+  if (!lastT || Math.hypot(lastT.x - m.x, lastT.y - m.y) > 3) trail.push({ x: m.x, y: m.y });
+  if (trail.length > 200) trail.shift();
+  want.forEach((id, i) => {
+    let f = followers.get(id);
+    if (!f) { f = { id, x: m.x - 16 * (i + 1), y: m.y + 4, nextBark: now + 6000 + i * 2500 }; followers.set(id, f); }
+    const tgt = trail[Math.max(0, trail.length - 1 - 9 * (i + 1))] || m;
+    const dx = tgt.x - f.x, dy = tgt.y - f.y, d = Math.hypot(dx, dy);
+    f.moving = d > 2;
+    if (d > 2) { const k = Math.min(1, (d > 60 ? 3 : 1.15) * SPEED / 60 / d); f.x += dx * k; f.y += dy * k; }
+    if (now > f.nextBark) {
+      f.nextBark = now + 11000 + Math.random() * 8000;
+      const list = quests?.main?.barks?.[id];
+      if (list?.length) npcBubble.set('f:' + id, { text: list[Math.floor(Math.random() * list.length)], until: now + 2800 });
+    }
+  });
+}
 function shadowAt(x, y, rx) {
   ctx.fillStyle = 'rgba(20,10,30,0.28)';
   ctx.beginPath(); ctx.ellipse(x * S, (y + 0.5) * S, rx * S, 2.5 * S, 0, 0, Math.PI * 2); ctx.fill();
@@ -1174,7 +1257,8 @@ function draw(now) {
     ...[...players.values()].map(p => ({ z: p.y + 0.5, kind: 'player', p })),
     ...npcsHere().map(n => ({ z: n.y, kind: 'npc', n })),
     ...summons.filter(sm => sm.until > now).map(sm => ({ z: sm.y, kind: 'summon', sm })),
-    ...(MAPS[mapId]?.qobjs || []).map(o => ({ z: o.y, kind: 'qobj', o })),
+    ...(MAPS[mapId]?.qobjs || []).filter(qobjVisible).map(o => ({ z: o.y, kind: 'qobj', o })),
+    ...[...followers.values()].map(f => ({ z: f.y, kind: 'follower', f })),
   ].sort((a, b) => a.z - b.z);
   for (const it of list) {
     if (it.kind === 'obj') {
@@ -1183,8 +1267,14 @@ function draw(now) {
       if (it.o.data && mine && Math.hypot(mine.x - (it.o.x + 11), mine.y - (it.o.y + 22)) < 90) signs.push(it.o);
       continue;
     }
+    if (it.kind === 'follower') {
+      const f = it.f; shadowAt(f.x, f.y, 9);
+      const bounce = f.moving && Math.floor(now / 140) % 2 ? 1 : 0;
+      ctx.drawImage(castImg(f.id), (Math.round(f.x) - ANCHOR_X) * S, (Math.round(f.y) - ANCHOR_Y - bounce) * S);
+      continue;
+    }
     if (it.kind === 'qobj') {
-      const o = it.o, c = QOBJ_IMG[o.id], active = quests?.main?.goal?.type === 'inspect' && quests.main.goal.obj === o.id;
+      const o = it.o, c = qobjImg(o), active = qobjActive(o);
       if (active) {
         const pulse = 0.35 + 0.25 * Math.sin(now / 250);
         ctx.fillStyle = `rgba(255,226,122,${pulse})`; ctx.beginPath(); ctx.ellipse(o.x * S, (o.y - 2) * S, 16 * S, 7 * S, 0, 0, Math.PI * 2); ctx.fill();
@@ -1320,6 +1410,14 @@ function draw(now) {
     ctx.globalAlpha = 1;
   }
   [...players.values()].sort((a, b) => a.y - b.y).forEach(p => drawTag(p, now));
+  followers.forEach(f => {
+    ctx.font = '12px Galmuri11, monospace'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
+    ctx.fillStyle = '#d8f0c8'; ctx.strokeStyle = '#1a1020'; ctx.lineWidth = 3;
+    const ty = (f.y - ANCHOR_Y - 2) * S; ctx.strokeText(CAST[f.id].name, f.x * S, ty); ctx.fillText(CAST[f.id].name, f.x * S, ty); ctx.textAlign = 'left';
+    const b = npcBubble.get('f:' + f.id); if (b && b.until > now) speech(f.x, f.y - ANCHOR_Y - 8, b.text);
+  });
+  npcsHere().forEach(n => { const b = npcBubble.get(n.id); if (b && b.until > now) speech(n.x, n.y - ANCHOR_Y - 14, b.text); });
+  monsters.forEach(mo => { const b = npcBubble.get('mon:' + mo.id); if (b && b.until > now && mo.alive) speech(mo.x, mo.y - (MON_CANVAS[mo.kind]?.h || 20) - 22, b.text); });
   // 떠오르는 글자
   ctx.font = 'bold 15px Galmuri11, monospace'; ctx.textBaseline = 'middle'; ctx.textAlign = 'center';
   for (let i = floats.length - 1; i >= 0; i--) {
@@ -1346,6 +1444,15 @@ function draw(now) {
   }
   ctx.restore();
   if (L.big) drawMini(L);
+  if (defendUntil > now) {
+    const left = Math.ceil((defendUntil - now) / 1000);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(60,16,30,0.85)'; roundRect(cv.width / 2 - 150, 96, 300, 40, 8); ctx.fill();
+    ctx.strokeStyle = '#ff8aa0'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.font = 'bold 16px Galmuri11, monospace'; ctx.fillStyle = '#ffe8ec';
+    ctx.fillText(`🛡 세라를 지켜라! 남은 시간 ${left}초`, cv.width / 2, 116);
+    ctx.textAlign = 'left';
+  }
   if (zoneBanner) {
     const k = (now - zoneBanner.t0) / 2800;
     if (k >= 1) zoneBanner = null;
@@ -1367,6 +1474,7 @@ let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000); last = now;
   stepMe(dt, now);
+  stepFollowers(now);
   const k = Math.min(1, dt * 10);
   players.forEach(p => { if (p.id !== myId || autoOn) { p.x += (p.tx - p.x) * k; p.y += (p.ty - p.y) * k; } });
   monsters.forEach(m => { m.x += (m.tx - m.x) * k; m.y += (m.ty - m.y) * k; });

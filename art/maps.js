@@ -24,8 +24,12 @@ export const NODE_KINDS = {
 export const MONSTERS = {
   slime: { name: '젤리 슬라임', element: 'water', hp: 10, dmg: 2, speed: 16, exp: 5, gold: [2, 4], drops: [['jelly', 1, 1, 1]], respawn: 12 },
   shade: { name: '그림자 도깨비불', element: 'fire', hp: 12, dmg: 3, speed: 18, exp: 7, gold: [3, 5], drops: [['stardust', 1, 1, 0.08]], respawn: 14 },
-  shroomKing: { name: '그림자 버섯왕', element: 'nature', boss: true, hp: 60, dmg: 4, speed: 10, exp: 60, gold: [40, 60], drops: [['spore', 3, 5, 1], ['stardust', 1, 2, 1]], respawn: 45, hitCd: 1600, reach: 16 },
-  guardian: { name: '그림자 수호자', element: 'arcane', boss: true, hp: 100, dmg: 4, speed: 9, exp: 120, gold: [80, 120], drops: [['stardust', 3, 5, 1], ['crystal', 2, 4, 1]], respawn: 60, hitCd: 1600, reach: 18 },
+  shroomKing: { name: '그림자 버섯왕', element: 'nature', boss: true, hp: 60, dmg: 4, speed: 10, exp: 60, gold: [40, 60], drops: [['spore', 3, 5, 1], ['stardust', 1, 2, 1]], respawn: 45, hitCd: 1600, reach: 16,
+    phases: [{ at: 0.6, say: '그분께서… 너희를… 막으라 하셨다…', summon: ['shade', 3, 3] }, { at: 0.25, say: '포자가… 퍼진다… 숲이… 썩는다…', summon: ['shade', 2, 3] }] },
+  guardian: { name: '그림자 수호자', element: 'arcane', boss: true, hp: 100, dmg: 4, speed: 9, exp: 120, gold: [80, 120], drops: [['stardust', 3, 5, 1], ['crystal', 2, 4, 1]], respawn: 60, hitCd: 1600, reach: 18,
+    phases: [{ at: 0.66, say: '(수호자의 가슴에서 그림자가 쏟아진다)', summon: ['shade', 3, 4] },
+      { at: 0.35, flag: 'c_leon', val: 0, who: 'leon', say: '지금이야! 내가 붙잡고 있을게!', stun: 4500 },
+      { at: 0.35, flag: 'c_leon', val: 1, say: '(수호자가 분노하며 그림자를 흩뿌린다)', summon: ['shade', 3, 4] }] },
   shroom: { name: '보라 버섯돌이', element: 'nature', hp: 16, dmg: 3, speed: 12, exp: 8, gold: [4, 7], drops: [['spore', 1, 1, 1], ['mushroom', 1, 1, 0.3]], respawn: 18 },
 };
 
@@ -69,6 +73,10 @@ export const SHOP = [
 export const SHOP_RANGE = 36;
 export const NPC_RANGE = 36;
 export const NPCS = {
+  // step: 이 이야기 단계에서만 나타난다
+  forest: [
+    { id: 'sera_river', name: '세라 윈터벨', icon: '⚗️', x: 76 * 16, y: 23 * 16, step: 'defend', look: { style: 'bob', hair: '#6b4a3a', eye: '#4caf6a', skin: 'fair', dept: 'alchemy', ears: 'human' } },
+  ],
   campus: [
     { id: 'sera', name: '세라 윈터벨', icon: '⚗️', x: 64 * 16, y: 58.6 * 16, look: { style: 'bob', hair: '#6b4a3a', eye: '#4caf6a', skin: 'fair', dept: 'alchemy', ears: 'human' } },
     { id: 'kai', name: '카이 브람블', icon: '⚙️', x: 53.5 * 16, y: 44.4 * 16, look: { style: 'spiky', hair: '#2a2630', eye: '#e8962e', skin: 'tan', dept: 'magitech', ears: 'human' } },

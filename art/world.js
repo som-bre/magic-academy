@@ -354,9 +354,15 @@ export function buildForest() {
   m.monsters.push({ kind: 'guardian', zone: lair(Z.startree, 0, 1, 4), lv: 8 });
   // 이야기에 나오는 조사 지점
   m.qobjs = [
-    { id: 'shard', name: '반짝이는 빛', x: 55 * T, y: 12 * T },
-    { id: 'tablet', name: '별지기의 비석', x: 19 * T, y: 11 * T },
-    { id: 'gate', name: '룬 문', x: 17 * T, y: 43.5 * T },
+    { id: 'scorch', name: '그을린 자국', x: 52.6 * T, y: 13 * T },
+    { id: 'shard', name: '별 조각', x: 55 * T, y: 11.6 * T },
+    { id: 'boots', name: '발자국', x: 57.4 * T, y: 13.4 * T },
+    { id: 'stone_water', name: '물빛 돌', x: 7.6 * T, y: 13.4 * T, always: true, el: 'water' },
+    { id: 'stone_nature', name: '풀빛 돌', x: 13 * T, y: 9.4 * T, always: true, el: 'nature' },
+    { id: 'stone_sky', name: '하늘빛 돌', x: 18.4 * T, y: 13.4 * T, always: true, el: 'lightning' },
+    { id: 'stone_star', name: '별빛 돌', x: 13 * T, y: 17.6 * T, always: true, el: 'arcane' },
+    { id: 'tablet', name: '별지기의 비석', x: 21 * T, y: 11 * T, always: true },
+    { id: 'gate', name: '룬 문', x: 17 * T, y: 43.5 * T, always: true },
   ];
   m.qobjs.forEach(o => P.mark(o.x - 16, o.y - 20, 32, 24, 6));
   for (let i = 0; i < 50; i++) {

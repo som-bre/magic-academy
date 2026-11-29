@@ -82,4 +82,30 @@ export function runeGate() {
   for (let y = 18; y < 39; y += 4) p.hline(12, 27, y, '#3a2a5a');
   return p.outline();
 }
-export const QOBJ_SPRITES = { shard: shardSpot, tablet, gate: runeGate };
+export function scorch() {
+  const p = new Pix(30, 14);
+  p.ellipse(15, 8, 14, 5.5, '#4a3a2a'); p.ellipse(15, 8, 10, 3.8, '#2e2420'); p.ellipse(15, 8, 4, 1.6, '#ff9a4a');
+  [[4, 5], [26, 6], [8, 12], [22, 11], [15, 2]].forEach(([x, y]) => p.set(x, y, '#6a5a3a'));
+  p.set(14, 8, '#ffe27a'); p.set(17, 7, '#ff7a3a');
+  return p;
+}
+export function boots() {
+  const p = new Pix(22, 16);
+  const step = (x, y) => { p.ellipseBox(x, y, 5, 7, '#4a3424'); p.ellipseBox(x + 1, y + 7, 4, 3, '#4a3424'); };
+  step(3, 1); step(13, 5);
+  p.set(15, 13, '#c8ccd8'); p.set(16, 13, '#e8ecf8'); p.set(5, 9, '#c8ccd8');
+  return p;
+}
+const STONE_C = { water: '#4aa8ff', nature: '#5fce5a', lightning: '#ffe04a', arcane: '#c08aff' };
+export function starStone(el, lit) {
+  const p = new Pix(18, 24), c = STONE_C[el] || '#ffffff';
+  p.rect(2, 20, 14, 3, '#6a6478');
+  p.rows(2, [[7, 10], [5, 12], [4, 13], [3, 14]], '#8a8698'); p.rect(3, 6, 12, 15, '#8a8698');
+  p.vline(13, 6, 20, '#6a6478'); p.vline(14, 6, 20, '#6a6478');
+  p.ellipse(8.5, 11, 3.2, 3.2, lit ? c : dark(c, 0.55));
+  if (lit) { p.set(7, 10, '#ffffff'); }
+  p.outline();
+  if (lit) { [[8, 0], [1, 8], [16, 8]].forEach(([x, y]) => p.set(x, y, light(c, 0.4))); }
+  return p;
+}
+export const QOBJ_SPRITES = { shard: shardSpot, tablet, gate: runeGate, scorch, boots };
